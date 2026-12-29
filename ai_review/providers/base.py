@@ -5,7 +5,7 @@ import base64
 import time
 from dataclasses import dataclass, field
 
-import httpx
+from .. import net
 
 MARK = "<!-- ai-review -->"  # on every comment we write, so we never answer ourselves
 
@@ -63,7 +63,7 @@ class Provider:
     def __init__(self, repo: str, secrets: dict, api_url: str = ""):
         self.repo, self.secrets = repo, secrets
         self.api = (api_url or self.api).rstrip("/")
-        self.http = httpx.Client(timeout=30, headers=self.headers(), follow_redirects=False)
+        self.http = net.client(timeout=30, headers=self.headers(), follow_redirects=False)
 
     # -- transport
     def headers(self) -> dict:

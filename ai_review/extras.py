@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 import httpx
 
+from . import net
 from .config import settings
 from .gitops import FileDiff, git, read_file
 from .knowledge.parse import language
@@ -66,7 +67,7 @@ def dependencies(diffs: list[FileDiff], base: Path, head: Path) -> tuple[list[di
         return [], {"name": "dependencies", "status": "skipped", "detail": "no new package versions"}
     keys, out = list(new)[:1000], []
     try:
-        with httpx.Client(timeout=20) as c:
+        with net.client(timeout=20) as c:
             r = c.post(f"{settings.osv_url}/v1/querybatch", json={"queries": [{"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in keys]})
             r.raise_for_status()
             for (eco, name, ver), res in zip(keys, r.json()["results"], strict=True):

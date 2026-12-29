@@ -31,12 +31,26 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 | Where | What |
 |---|---|
 | **Settings** | Model provider, key, model and server address. A Claude key saved here takes the place of `ANTHROPIC_API_KEY` |
+| **Settings, Certificates** | Certificates of your own servers. See below |
 | Project, **Access and secrets** | Git host token or GitHub App, webhook secret, Confluence and Jira login. Jira can have its own login |
 | Project, **Confluence and Jira** | Addresses, spaces, and the Jira query |
 | Project, **Review** | Model, effort, guidelines, chat name, and what to post. The monthly budget is at the top of the page |
 | Project, **Prompts** | The text the model gets for reviewing, double-checking, chat and wiki writing. **Try on a pull request** shows the result in the dashboard and posts nothing |
 
 **Test connections** checks the Git host, model, Confluence and Jira with the saved settings. Keys and tokens are stored encrypted with `AI_REVIEW_SECRET_KEY` and are never sent back to the browser. `.env` holds only what the server needs to start.
+
+### Servers with a company or self-signed certificate
+
+Public authorities and those installed in the container are trusted. For any other server, **Save and test** says what is wrong with its certificate:
+
+| Message | What to do |
+|---|---|
+| From an authority that ai-review does not know | Add the authority's certificate under **Settings, Certificates**. It then counts for the model, Git, Confluence and Jira |
+| Made for another name | Use the name in the certificate as the address |
+| The server does not use encryption | Start the address with `http://` |
+| Out of date | Renew it on the server |
+
+**Check the server's certificate** can be turned off for the model server alone. Without it, another machine on the network could read the key and the code.
 
 ### Models
 

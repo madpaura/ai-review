@@ -10,7 +10,7 @@ import anthropic
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 
-from . import openai_api
+from . import net, openai_api
 from .config import settings
 from .db import ServerSettings, Usage, now, session
 from .schema import LlmServer, ProjectSettings
@@ -79,7 +79,8 @@ class LLM:
                 own = {"api_key": self.key} if self.key else {}  # without it the SDK looks in the environment
                 if self.key and self.server.key_type == "x_api_key":
                     own["default_headers"] = {"X-Api-Key": self.key, "Authorization": anthropic.Omit()}
-                self._client = anthropic.Anthropic(max_retries=4, base_url=self.server.base_url or None, **own)
+                self._client = anthropic.Anthropic(max_retries=4, base_url=self.server.base_url or None,
+                                                   http_client=anthropic.DefaultHttpxClient(verify=net.context(self.server.check_certificate)), **own)
             except anthropic.AnthropicError as e:
                 raise LLMUnavailable(f"no model credentials: {e}") from None
         return self._client
@@ -149,20 +150,22 @@ class LLM:
         except anthropic.APIStatusError as e:
             raise LLMUnavailable(f"model error {e.status_code}: {e.message[:200]}") from None
         except anthropic.APIConnectionError as e:
-            raise LLMUnavailable(f"cannot reach the model: {e}") from None
+            raise LLMUnavailable(f"cannot reach the model: {net.reason(e)}") from e
+        except AssertionError:  # the SDK got a complete answer that holds no message
+            raise LLMUnavailable("the server address does not answer like a model API") from None
         except (TypeError, anthropic.AnthropicError) as e:  # raised when no credentials are configured
             raise LLMUnavailable(f"model client error: {str(e)[:200]}") from None
 
     def _talk(self, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[Tool], effort: str, **kw) -> openai_api.Talk:
         s = self.server
-        return openai_api.Talk(s.provider, s.base_url, self.key, self.model, system, prompt, schema, [t.spec() for t in tools], effort, **kw)
+        return openai_api.Talk(s.provider, s.base_url, self.key, self.model, system, prompt, schema, [t.spec() for t in tools], effort, verify=s.check_certificate, **kw)
 
     @staticmethod
     def _ask(talk: openai_api.Talk) -> openai_api.Reply:
         try:
             return talk.send()
         except openai_api.ApiError as e:
-            raise LLMUnavailable(str(e)) from None
+            raise LLMUnavailable(str(e)) from e
 
     def _run_openai(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[Tool], max_turns: int, effort: str):
         talk = self._talk(system, prompt, schema, tools, effort or self.cfg.review.effort)

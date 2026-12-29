@@ -10,6 +10,7 @@ from urllib.parse import quote
 import httpx
 from bs4 import BeautifulSoup
 
+from .. import net
 from ..providers.base import basic
 from ..schema import Knowledge
 
@@ -78,7 +79,7 @@ class Atlassian:
     @staticmethod
     def client(mail: str | None, token: str | None) -> httpx.Client:
         auth = {"Authorization": basic(mail, token) if mail else f"Bearer {token}"} if token else {}
-        return httpx.Client(timeout=30, headers={"Accept": "application/json", **auth})
+        return net.client(timeout=30, headers={"Accept": "application/json", **auth})
 
     def get(self, url: str, http: httpx.Client | None = None, **params) -> dict:
         r = (http or self.http).get(url, params=params or None)
