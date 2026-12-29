@@ -1,0 +1,79 @@
+rules:
+  - id: py-sql-string-building
+    languages: [python]
+    severity: ERROR
+    message: SQL is built from a string, so input can change the query.
+    metadata: {category: security, fix: 'Pass values as parameters: `cur.execute("SELECT ... WHERE id = %s", (id,))`.'}
+    patterns:
+      - pattern-either:
+          - pattern: $C.execute(f"...{$X}...", ...)
+          - pattern: $C.execute("..." % $X, ...)
+          - pattern: $C.execute("...".format(...), ...)
+          - pattern: $C.execute("..." + $X, ...)
+          - pattern: $C.execute("..." + $X + "...", ...)
+  - id: py-subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: A shell command is built from a variable, which allows command injection.
+    metadata: {category: security, fix: 'Pass a list of arguments and drop `shell=True`.'}
+    patterns:
+      - pattern: subprocess.$F($CMD, ..., shell=True, ...)
+      - pattern-not: subprocess.$F("...", ..., shell=True, ...)
+  - id: py-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: Deserialising untrusted data here can run arbitrary code.
+    metadata: {category: security, fix: 'Use JSON or `yaml.safe_load`.'}
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: marshal.loads(...)
+      - pattern: yaml.load($X)
+      - pattern: yaml.load($X, Loader=yaml.Loader)
+  - id: py-tls-verify-off
+    languages: [python]
+    severity: ERROR
+    message: TLS certificate checking is turned off.
+    metadata: {category: security, fix: 'Remove `verify=False`; pass a CA bundle path if the server uses a private CA.'}
+    pattern: $M.$F(..., verify=False, ...)
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Evaluating a dynamic string as code allows code injection.
+    metadata: {category: security, fix: 'Parse the data with JSON.parse or map the input to known functions.'}
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(..., $X)
+      - pattern-not: eval("...")
+  - id: js-inner-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Writing a variable into HTML allows cross-site scripting.
+    metadata: {category: security, fix: 'Use `textContent`, or sanitise the markup first.'}
+    patterns:
+      - pattern-either:
+          - pattern: $E.innerHTML = $X
+          - pattern: $E.outerHTML = $X
+          - pattern: document.write($X)
+      - pattern-not: $E.innerHTML = "..."
+      - pattern-not: $E.outerHTML = "..."
+  - id: js-child-process-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A shell command is built from a variable, which allows command injection.
+    metadata: {category: security, fix: 'Use `execFile` or `spawn` with an argument array.'}
+    patterns:
+      - pattern-either:
+          - pattern: child_process.exec($X, ...)
+          - pattern: child_process.execSync($X, ...)
+      - pattern-not: child_process.exec("...", ...)
+      - pattern-not: child_process.execSync("...", ...)
+  - id: weak-hash
+    languages: [python]
+    severity: WARNING
+    message: MD5 and SHA-1 are not safe for passwords, signatures or integrity checks.
+    metadata: {category: security, fix: 'Use SHA-256, or argon2/scrypt for passwords.'}
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)

@@ -1,0 +1,138 @@
+"""Per-project settings. The dashboard form is generated from this same model."""
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+Severity = Literal["info", "low", "medium", "high", "critical"]
+SEVERITIES = ("info", "low", "medium", "high", "critical")
+
+
+def rank(sev: str) -> int:
+    return SEVERITIES.index(sev) if sev in SEVERITIES else 0
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+
+class Review(Strict):
+    ai: bool = Field(True, description="Use the language model. Off means tools only.")
+    model: str = Field("", description="Model id. Empty uses the server default.")
+    effort: Literal["low", "medium", "high", "xhigh"] = Field("high", description="How hard the model thinks per review.")
+    verify: bool = Field(True, description="Second pass that tries to disprove each AI finding before it is posted.")
+    drafts: bool = Field(False, description="Also review draft pull requests.")
+    on_push: bool = Field(True, description="Review again when commits are pushed.")
+    inline_from: Severity = Field("low", description="Lowest severity posted as an inline comment. The rest go in the summary.")
+    max_inline: int = Field(25, ge=0, le=100, description="Most inline comments per review.")
+    ignore: list[str] = Field(default_factory=lambda: ["**/vendor/**", "**/node_modules/**", "**/third_party/**", "**/*.min.js", "**/*.lock", "**/package-lock.json"], description="Paths to leave out, one glob per line.")
+    guidelines: str = Field("", description="Team conventions, in plain words, given to the model on every review.")
+    trigger: str = Field("@prwarden", description="What to type in a comment to talk to the reviewer.")
+    maintainers: list[str] = Field(default_factory=list, description="Accounts that may always use chat commands. Repository members already can.")
+    max_diff_lines: int = Field(6000, ge=100, description="Largest change the model reviews in full. The biggest files beyond it are listed as not reviewed.")
+
+
+class Checks(Strict):
+    lint: bool = Field(True, description="ruff, biome, shellcheck, hadolint, yamllint")
+    style: Literal["auto", "always", "off"] = Field("auto", description="Formatting. Auto follows a formatter config found in the repository.")
+    static: bool = Field(True, description="cppcheck, clang-tidy, complexity")
+    security: bool = Field(True, description="semgrep, bandit, committed secrets")
+    dependencies: bool = Field(True, description="Known vulnerabilities in changed lock files, looked up at osv.dev.")
+    leaks: bool = Field(True, description="Run the leak commands under valgrind.")
+    coverage: bool = Field(True, description="Coverage of the changed lines.")
+    misra: bool = Field(False, description="cppcheck's MISRA C addon (reports rule numbers).")
+    max_complexity: int = Field(15, ge=1)
+
+
+class Build(Strict):
+    command: str = Field("", description="Build command for the host build.")
+    test_command: str = Field("", description="Test command. Sanitizer output in it is picked up.")
+    leak_commands: list[str] = Field(default_factory=list, description="Programs to run under valgrind, one per line, e.g. ./build/tests")
+    coverage_file: str = Field("", description="Cobertura XML or lcov .info written by the tests.")
+    include_dirs: list[str] = Field(default_factory=list, description="C/C++ include folders. Empty finds them from the headers.")
+    defines: list[str] = Field(default_factory=list, description="Compiler flags for clang-tidy, e.g. -DSTM32F7")
+    timeout: int = Field(900, ge=10, le=7200, description="Seconds allowed per command.")
+
+
+class MemoryRegion(Strict):
+    name: str
+    origin: str
+    length: str
+
+
+class Embedded(Strict):
+    enabled: bool = Field(False, description="Check how the firmware fits into ITCM, DTCM, RAM and flash.")
+    build_command: str = Field("", description="Firmware build. Empty uses the host build command.")
+    elf: str = Field("", description="Path of the linked ELF, e.g. build/firmware.elf")
+    linker_script: str = Field("", description="Linker script with the MEMORY block. Empty searches for *.ld.")
+    regions: list[MemoryRegion] = Field(default_factory=list, description="Memory regions, if there is no GNU linker script.")
+    warn_pct: float = Field(85, description="Region fill that gives a medium finding.")
+    fail_pct: float = Field(95, description="Region fill that gives a high finding.")
+    max_growth_bytes: int = Field(4096, description="Most a TCM region may grow in one pull request.")
+    reserve_pct: float = Field(10, description="Part of ITCM the placement plan keeps free.")
+    hot_patterns: list[str] = Field(default_factory=list, description="Regular expressions for time-critical functions.")
+    profile: str = Field("", description="CSV of symbol,cycles from a target run. Replaces the heuristics.")
+    entry: str = Field("main", description="Function that runs on the main stack.")
+    stack_size: str = Field("", description="Main stack size, e.g. 4K. Empty reads the linker symbol.")
+    dma_reaches_dtcm: bool = Field(False, description="The part's DMA can access DTCM.")
+
+    @field_validator("elf", "linker_script", "profile")
+    @classmethod
+    def inside(cls, v: str) -> str:
+        if v.startswith("/") or ".." in v.split("/"):
+            raise ValueError("must be a path inside the repository")
+        return v
+
+
+class Custom(Strict):
+    name: str
+    command: str
+    sarif: str
+    category: Literal["lint", "static", "security", "memory", "embedded"] = "static"
+
+
+class Gate(Strict):
+    enabled: bool = Field(True, description="Report a pass or fail status on the commit.")
+    fail_on: Severity = Field("high", description="Lowest severity that fails the status.")
+    require_ticket: bool = Field(False, description="Fail when no Jira key is found in the title, branch or description.")
+    max_lines: int = Field(0, ge=0, description="Warn above this many changed lines. 0 turns it off.")
+
+
+class Sandbox(Strict):
+    image: str = Field("", description="Container image for this project, e.g. one with your toolchain. Empty uses the default.")
+    cpus: float = Field(2, gt=0, le=64)
+    memory_mb: int = Field(4096, ge=256)
+    run_fork_code: bool = Field(False, description="Also build and run code from forks.")
+
+
+class Knowledge(Strict):
+    confluence_url: str = Field("", description="e.g. https://example.atlassian.net/wiki")
+    confluence_spaces: list[str] = Field(default_factory=list, description="Space keys, one per line.")
+    jira_url: str = Field("", description="e.g. https://example.atlassian.net")
+    jira_jql: str = Field("", description="Issues to add to the wiki, e.g. project = FW AND labels = design")
+    max_documents: int = Field(300, ge=1, le=5000)
+
+
+class ProjectSettings(Strict):
+    review: Review = Field(default_factory=Review)
+    gate: Gate = Field(default_factory=Gate)
+    checks: Checks = Field(default_factory=Checks)
+    build: Build = Field(default_factory=Build)
+    embedded: Embedded = Field(default_factory=Embedded)
+    knowledge: Knowledge = Field(default_factory=Knowledge)
+    sandbox: Sandbox = Field(default_factory=Sandbox)
+    custom: list[Custom] = Field(default_factory=list, description="Any other tool that writes SARIF.")
+    api_url: str = Field("", description="API address for GitHub Enterprise or Bitbucket Data Center.")
+    monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit.")
+
+
+SECRET_NAMES = {
+    "token": "Access token for the Git host",
+    "email": "Atlassian account email (only for Bitbucket Cloud API tokens)",
+    "app_id": "GitHub App id (instead of a token)",
+    "app_private_key": "GitHub App private key (PEM)",
+    "webhook_secret": "Webhook secret",
+    "atlassian_email": "Confluence and Jira email",
+    "atlassian_token": "Confluence and Jira API token",
+}

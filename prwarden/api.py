@@ -1,0 +1,569 @@
+"""Webhooks, the dashboard's API, and the dashboard itself."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets as pysecrets
+import threading
+import time
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
+
+from . import db, metrics
+from .chat import event_payload
+from .config import settings
+from .db import (
+    Audit,
+    Delivery,
+    Edge,
+    FindingRow,
+    Job,
+    Learning,
+    LoginSession,
+    Node,
+    Project,
+    PullRequest,
+    Run,
+    Source,
+    User,
+    WikiPage,
+    now,
+    session,
+)
+from .jobs import enqueue
+from .knowledge import sources, wiki
+from .knowledge.graph import Graph
+from .providers import PROVIDERS, ProviderError, connect, is_ours
+from .schema import SECRET_NAMES, ProjectSettings
+from .security import check_password, hash_password, seal, token_hash, unseal, verify_signature
+
+log = logging.getLogger(__name__)
+WEB = Path(__file__).parent / "web"
+COOKIE = "prw_session"
+
+
+def bootstrap() -> None:
+    """Make the first administrator."""
+    with session() as s:
+        if s.scalar(select(func.count(User.id))):
+            return
+        pw = settings.admin_password or pysecrets.token_urlsafe(12)
+        s.add(User(name="admin", password_hash=hash_password(pw), role="admin"))
+        if not settings.admin_password:
+            f = settings.data_dir / "initial-admin-password"
+            f.touch(0o600)
+            f.write_text(pw + "\n")
+            log.warning("Created user 'admin'. The password is in %s. Change it and delete the file.", f)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init()
+    bootstrap()
+    yield
+
+
+app = FastAPI(title="PR Warden", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    # Browsers cannot add this header across sites without permission, which we never give.
+    if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD") and request.headers.get("x-prwarden") != "1":
+        return JSONResponse({"detail": "missing X-PRWarden header"}, 403)
+    r = await call_next(request)
+    r.headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    r.headers["X-Content-Type-Options"] = "nosniff"
+    r.headers["Referrer-Policy"] = "same-origin"
+    return r
+
+
+# ---- webhooks --------------------------------------------------------------------------------
+
+@app.post("/hooks/{slug}")
+async def webhook(slug: str, request: Request):
+    body = await request.body()
+    if len(body) > 25 * 1024 * 1024:
+        raise HTTPException(413)
+    return handle_hook(slug, {k.lower(): v for k, v in request.headers.items()}, body)
+
+
+def handle_hook(slug: str, headers: dict, body: bytes) -> dict:
+    with session() as s:
+        p = s.scalar(select(Project).where(Project.slug == slug))
+    secret = unseal(p.secrets).get("webhook_secret", "") if p else ""
+    if not verify_signature(secret, body, headers.get("x-hub-signature-256") or headers.get("x-hub-signature")):
+        raise HTTPException(401, "bad signature")
+    if not p.enabled:
+        return {"status": "project is off"}
+    try:
+        ev = PROVIDERS[p.provider].parse(headers, json.loads(body))
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise HTTPException(400, f"cannot read this event: {type(e).__name__}") from None
+    if not ev:
+        return {"status": "ignored"}
+    delivery = headers.get("x-github-delivery") or headers.get("x-request-uuid") or headers.get("x-request-id")
+    if delivery:
+        try:
+            with session() as s:
+                s.add(Delivery(id=f"{p.id}:{delivery}"[:120]))
+        except IntegrityError:
+            return {"status": "already handled"}
+    cfg = ProjectSettings.model_validate(p.settings)
+    if ev.kind == "closed":
+        with session() as s:
+            row = s.scalar(select(PullRequest).where(PullRequest.project_id == p.id, PullRequest.number == ev.number))
+            if row:
+                row.state, row.closed_at = "merged" if ev.merged else "closed", now()
+        if ev.merged:
+            enqueue(p.id, "index", "index")
+    elif ev.kind == "comment":
+        if is_ours(ev.text):
+            return {"status": "ignored"}
+        enqueue(p.id, "chat", f"pr-{ev.number}-{ev.comment_id}", {"event": event_payload(ev)})
+    elif ev.kind == "opened" or cfg.review.on_push:
+        enqueue(p.id, "review", f"pr-{ev.number}", {"number": ev.number})
+    return {"status": "queued"}
+
+
+# ---- sign-in ---------------------------------------------------------------------------------
+
+_tries: dict[str, deque] = defaultdict(deque)
+_lock = threading.Lock()
+
+
+class Login(BaseModel):
+    name: str = Field(max_length=80)
+    password: str = Field(max_length=200)
+
+
+def throttle(key: str) -> None:
+    with _lock:
+        q, t = _tries[key], time.time()
+        while q and q[0] < t - 300:
+            q.popleft()
+        if len(q) >= 10:
+            raise HTTPException(429, "Too many attempts. Wait five minutes.")
+        q.append(t)
+
+
+DUMMY = hash_password("x")
+
+
+@app.post("/api/login")
+def login(data: Login, request: Request, response: Response):
+    who = f"{data.name.lower()} {request.client.host if request.client else ''}"
+    throttle(who)
+    with session() as s:
+        u = s.scalar(select(User).where(User.name == data.name))
+        if not check_password(data.password, u.password_hash if u else DUMMY) or not u:
+            raise HTTPException(401, "Wrong name or password.")
+        token = pysecrets.token_urlsafe(32)
+        s.execute(delete(LoginSession).where(LoginSession.expires_at < now()))
+        s.add(LoginSession(token_hash=token_hash(token), user_id=u.id, expires_at=now() + timedelta(days=7)))
+    _tries.pop(who, None)
+    response.set_cookie(COOKIE, token, max_age=7 * 86400, httponly=True, secure=settings.secure_cookies, samesite="strict")
+    return {"name": u.name, "role": u.role}
+
+
+def user(request: Request) -> User:
+    token = request.cookies.get(COOKIE, "")
+    with session() as s:
+        u = s.scalar(select(User).join(LoginSession, LoginSession.user_id == User.id).where(LoginSession.token_hash == token_hash(token), LoginSession.expires_at > now()))
+    if not u:
+        raise HTTPException(401, "Sign in first.")
+    return u
+
+
+def admin(u: User = Depends(user)) -> User:
+    if u.role != "admin":
+        raise HTTPException(403, "Only an administrator can do this.")
+    return u
+
+
+def audit(u: User, action: str, target: str = "") -> None:
+    with session() as s:
+        s.add(Audit(actor=u.name, action=action, target=target))
+
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response, u: User = Depends(user)):
+    with session() as s:
+        s.execute(delete(LoginSession).where(LoginSession.token_hash == token_hash(request.cookies[COOKIE])))
+    response.delete_cookie(COOKIE)
+    return {}
+
+
+@app.get("/api/me")
+def me(u: User = Depends(user)):
+    return {"name": u.name, "role": u.role}
+
+
+class NewUser(BaseModel):
+    name: str = Field(pattern=r"^[\w.@-]{1,80}$")
+    password: str = Field(min_length=10, max_length=200)
+    role: str = Field("viewer", pattern="^(admin|viewer)$")
+
+
+@app.get("/api/users")
+def users(_: User = Depends(admin)):
+    with session() as s:
+        return [{"id": u.id, "name": u.name, "role": u.role} for u in s.scalars(select(User).order_by(User.name))]
+
+
+@app.post("/api/users")
+def add_user(data: NewUser, u: User = Depends(admin)):
+    try:
+        with session() as s:
+            s.add(User(name=data.name, password_hash=hash_password(data.password), role=data.role))
+    except IntegrityError:
+        raise HTTPException(409, "This name is taken.") from None
+    audit(u, "added user", data.name)
+    return {}
+
+
+@app.delete("/api/users/{uid}")
+def drop_user(uid: int, u: User = Depends(admin)):
+    if uid == u.id:
+        raise HTTPException(400, "You cannot remove yourself.")
+    with session() as s:
+        s.execute(delete(LoginSession).where(LoginSession.user_id == uid))
+        s.execute(delete(User).where(User.id == uid))
+    audit(u, "removed user", str(uid))
+    return {}
+
+
+class Password(BaseModel):
+    old: str = Field(max_length=200)
+    new: str = Field(min_length=10, max_length=200)
+
+
+@app.post("/api/password")
+def password(data: Password, request: Request, u: User = Depends(user)):
+    throttle(u.name.lower())
+    if not check_password(data.old, u.password_hash):
+        raise HTTPException(400, "The current password is wrong.")
+    with session() as s:
+        s.get(User, u.id).password_hash = hash_password(data.new)
+        s.execute(delete(LoginSession).where(LoginSession.user_id == u.id, LoginSession.token_hash != token_hash(request.cookies[COOKIE])))
+    return {}
+
+
+@app.get("/api/audit")
+def audit_log(_: User = Depends(admin)):
+    with session() as s:
+        return [{"actor": a.actor, "action": a.action, "target": a.target, "at": a.created_at} for a in s.scalars(select(Audit).order_by(Audit.id.desc()).limit(200))]
+
+
+# ---- projects --------------------------------------------------------------------------------
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    provider: str = Field(pattern="^(github|bitbucket_cloud|bitbucket_dc)$")
+    repo: str = Field(pattern=r"^[~\w.-]+/[\w.-]+$", max_length=200)
+    enabled: bool = True
+    settings: dict = {}
+    secrets: dict[str, str | None] = {}  # only the ones being changed; null removes one
+
+
+def check_settings(raw: dict, provider: str) -> dict:
+    try:
+        cfg = ProjectSettings.model_validate(raw)
+    except ValidationError as e:
+        raise HTTPException(422, "; ".join(f"{'.'.join(str(x) for x in i['loc'])}: {i['msg']}" for i in e.errors()[:5])) from None
+    for url in (cfg.api_url, cfg.knowledge.confluence_url, cfg.knowledge.jira_url):
+        if url and not re.match(r"https?://[^/\s]+", url):
+            raise HTTPException(422, f"{url} is not a web address")
+    if provider == "bitbucket_dc" and not cfg.api_url:
+        raise HTTPException(422, "Bitbucket Data Center needs its address in api_url")
+    return cfg.model_dump()
+
+
+def one(pid: int) -> Project:
+    with session() as s:
+        p = s.get(Project, pid)
+    if not p:
+        raise HTTPException(404, "No such project.")
+    return p
+
+
+def view(p: Project) -> dict:
+    held = unseal(p.secrets)
+    return {"id": p.id, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
+            "settings": ProjectSettings.model_validate(p.settings).model_dump(), "secrets": {k: bool(held.get(k)) for k in SECRET_NAMES}, "indexed": p.graph_sha[:10]}
+
+
+@app.get("/api/schema")
+def schema(_: User = Depends(user)):
+    return {"settings": ProjectSettings.model_json_schema(), "secrets": SECRET_NAMES, "default_model": settings.default_model, "default_image": settings.default_image}
+
+
+@app.get("/api/projects")
+def projects(_: User = Depends(user)):
+    with session() as s:
+        rows = s.scalars(select(Project).order_by(Project.name)).all()
+        last = {r.project_id: r for r in s.scalars(select(Run).where(Run.id.in_(select(func.max(Run.id)).group_by(Run.project_id))))}
+    return [{"id": p.id, "name": p.name, "slug": p.slug, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "indexed": bool(p.graph_sha),
+             "last": {"id": r.id, "status": r.status, "verdict": r.verdict, "at": r.created_at} if (r := last.get(p.id)) else None} for p in rows]
+
+
+@app.post("/api/projects")
+def create_project(data: ProjectIn, u: User = Depends(admin)):
+    cfg = check_settings(data.settings, data.provider)
+    base = re.sub(r"[^a-z0-9]+", "-", data.name.lower()).strip("-")[:40] or "project"
+    held = {k: v for k, v in data.secrets.items() if k in SECRET_NAMES and v}
+    held.setdefault("webhook_secret", pysecrets.token_urlsafe(32))
+    with session() as s:
+        slug = base
+        while s.scalar(select(Project.id).where(Project.slug == slug)):
+            slug = f"{base}-{pysecrets.token_hex(3)}"
+        p = Project(slug=slug, name=data.name, provider=data.provider, repo=data.repo, enabled=data.enabled, settings=cfg, secrets=seal(held))
+        s.add(p)
+        s.flush()
+    audit(u, "created project", p.name)
+    if held.get("token") or held.get("app_id"):
+        enqueue(p.id, "index", "index")
+    return {**view(p), "webhook_secret": held["webhook_secret"]}  # shown this one time
+
+
+@app.get("/api/projects/{pid}")
+def get_project(pid: int, _: User = Depends(admin)):
+    return view(one(pid))
+
+
+@app.put("/api/projects/{pid}")
+def save_project(pid: int, data: ProjectIn, u: User = Depends(admin)):
+    p = one(pid)
+    cfg = check_settings(data.settings, data.provider)
+    held = unseal(p.secrets)
+    for k, v in data.secrets.items():
+        if k in SECRET_NAMES:
+            held.pop(k, None) if v is None else held.__setitem__(k, v)
+    with session() as s:
+        p = s.get(Project, pid)
+        p.name, p.provider, p.repo, p.enabled, p.settings, p.secrets = data.name, data.provider, data.repo, data.enabled, cfg, seal(held)
+    audit(u, "changed settings", p.name + (f" (secrets: {', '.join(sorted(data.secrets))})" if data.secrets else ""))
+    return view(p)
+
+
+@app.delete("/api/projects/{pid}")
+def drop_project(pid: int, u: User = Depends(admin)):
+    p = one(pid)
+    with session() as s:
+        for t in (Edge, Node, FindingRow, db.Usage, Learning, Source, WikiPage, Run, PullRequest, Job):
+            s.execute(delete(t).where(t.project_id == pid))
+        s.execute(delete(Project).where(Project.id == pid))
+    audit(u, "deleted project", p.name)
+    return {}
+
+
+@app.post("/api/projects/{pid}/test")
+def test_project(pid: int, _: User = Depends(admin)):
+    p = one(pid)
+    from .gitops import GitError, default_branch
+    try:
+        host = connect(p.provider, p.repo, unseal(p.secrets), ProjectSettings.model_validate(p.settings).api_url)
+        return {"ok": True, "message": f"Connected. The default branch is {default_branch(host)}."}
+    except (ProviderError, GitError, ValueError, OSError) as e:
+        return {"ok": False, "message": str(e)[:400]}
+
+
+class ReviewIn(BaseModel):
+    number: int = Field(ge=1)
+
+
+@app.post("/api/projects/{pid}/review")
+def start_review(pid: int, data: ReviewIn, u: User = Depends(admin)):
+    p = one(pid)
+    enqueue(pid, "review", f"pr-{data.number}", {"number": data.number, "forced": True})
+    audit(u, "started a review", f"{p.name} #{data.number}")
+    return {}
+
+
+@app.post("/api/projects/{pid}/index")
+@app.post("/api/projects/{pid}/sync")
+def start(pid: int, request: Request, _: User = Depends(admin)):
+    kind = request.url.path.rsplit("/", 1)[1]
+    one(pid)
+    enqueue(pid, kind, kind)
+    return {}
+
+
+# ---- runs ------------------------------------------------------------------------------------
+
+@app.get("/api/runs")
+def runs(project: int | None = None, _: User = Depends(user)):
+    with session() as s:
+        q = select(Run, PullRequest, Project.name).join(PullRequest, PullRequest.id == Run.pr_id).join(Project, Project.id == Run.project_id).order_by(Run.id.desc()).limit(100)
+        rows = s.execute(q.where(Run.project_id == project) if project else q).all()
+        waiting = s.scalar(select(func.count(Job.id)).where(Job.status == "queued"))
+        failed = s.scalars(select(Job).where(Job.status == "failed").order_by(Job.id.desc()).limit(5)).all()
+    return {"waiting": waiting, "failed": [{"kind": j.kind, "error": j.error, "at": j.created_at} for j in failed],
+            "runs": [{"id": r.id, "project": name, "number": pr.number, "title": pr.title, "author": pr.author, "status": r.status, "verdict": r.verdict,
+                      "at": r.created_at, "seconds": r.metrics.get("seconds"), "open": r.metrics.get("open")} for r, pr, name in rows]}
+
+
+@app.get("/api/runs/{rid}")
+def run_detail(rid: int, _: User = Depends(user)):
+    with session() as s:
+        r = s.get(Run, rid)
+        if not r:
+            raise HTTPException(404, "No such run.")
+        pr, p = s.get(PullRequest, r.pr_id), s.get(Project, r.project_id)
+        found = s.scalars(select(FindingRow).where(FindingRow.pr_id == r.pr_id).order_by(FindingRow.id)).all()
+    return {"id": r.id, "project": p.name, "project_id": p.id, "number": pr.number, "title": pr.title, "url": pr.url if pr.url.startswith(("https://", "http://")) else "", "author": pr.author, "sha": r.head_sha, "status": r.status,
+            "verdict": r.verdict, "summary": r.summary, "tools": r.tools, "metrics": r.metrics, "error": r.error, "at": r.created_at,
+            "findings": [{k: getattr(f, k) for k in ("id", "tool", "rule", "category", "severity", "path", "line", "end_line", "message", "fix", "suggestion", "status")} for f in found]}
+
+
+class FindingPatch(BaseModel):
+    status: str = Field(pattern="^(open|dismissed)$")
+
+
+@app.patch("/api/findings/{fid}")
+def patch_finding(fid: int, data: FindingPatch, u: User = Depends(admin)):
+    with session() as s:
+        f = s.get(FindingRow, fid)
+        if not f:
+            raise HTTPException(404)
+        f.status, f.closed_at = data.status, now() if data.status == "dismissed" else None
+    audit(u, f"set a finding to {data.status}", f"{f.tool}/{f.rule} {f.path}")
+    return {}
+
+
+@app.get("/api/metrics")
+def get_metrics(project: int | None = None, days: int = 30, _: User = Depends(user)):
+    return metrics.overview(project, min(max(days, 7), 365))
+
+
+# ---- knowledge -------------------------------------------------------------------------------
+
+@app.get("/api/projects/{pid}/wiki")
+def get_wiki(pid: int, _: User = Depends(user)):
+    with session() as s:
+        src = s.scalars(select(Source).where(Source.project_id == pid).order_by(Source.id.desc())).all()
+    return {"pages": [{"id": p.id, "slug": p.slug, "title": p.title, "body": p.body, "rules": p.rules, "sources": p.source_ids, "locked": p.locked, "at": p.updated_at} for p in wiki.all_pages(pid).values()],
+            "sources": [{"id": x.id, "kind": x.kind, "title": x.title, "url": x.url if x.url.startswith("http") else "", "status": x.status, "size": len(x.text), "at": x.updated_at} for x in src]}
+
+
+@app.post("/api/projects/{pid}/documents")
+async def upload(pid: int, file: UploadFile, u: User = Depends(admin)):
+    p = one(pid)
+    data = await file.read(sources.MAX_UPLOAD + 1)
+    if len(data) > sources.MAX_UPLOAD:
+        raise HTTPException(413, "The file is over 25 MB.")
+    try:
+        doc = sources.read_upload(file.filename or "document.txt", data)
+    except Exception as e:  # damaged files fail in many ways inside the parsers
+        raise HTTPException(422, f"Could not read {file.filename}: {e}"[:300]) from None
+    sid, fresh = wiki.add_source(pid, doc)
+    if fresh:
+        enqueue(pid, "ingest", "ingest")
+    audit(u, "added document", f"{p.name}: {doc.title}")
+    return {"id": sid, "new": fresh}
+
+
+@app.delete("/api/sources/{sid}")
+def drop_source(sid: int, u: User = Depends(admin)):
+    with session() as s:
+        s.execute(delete(Source).where(Source.id == sid))
+    audit(u, "removed document", str(sid))
+    return {}
+
+
+class PageIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(max_length=200_000)
+    rules: list[str] = Field(default_factory=list, max_length=200)
+    locked: bool = True
+
+
+@app.put("/api/projects/{pid}/wiki/{slug}")
+def save_page(pid: int, slug: str, data: PageIn, u: User = Depends(admin)):
+    p = one(pid)
+    slug = wiki.slugify(slug)
+    with session() as s:
+        row = s.scalar(select(WikiPage).where(WikiPage.project_id == pid, WikiPage.slug == slug))
+        if not row:
+            row = WikiPage(project_id=pid, slug=slug, source_ids=[])
+            s.add(row)
+        row.title, row.body, row.rules, row.locked, row.updated_at = data.title, data.body, [r for r in data.rules if r.strip()], data.locked, now()
+    audit(u, "edited wiki page", f"{p.name}: {slug}")
+    return {}
+
+
+@app.delete("/api/projects/{pid}/wiki/{slug}")
+def drop_page(pid: int, slug: str, u: User = Depends(admin)):
+    with session() as s:
+        s.execute(delete(WikiPage).where(WikiPage.project_id == pid, WikiPage.slug == slug))
+    audit(u, "deleted wiki page", slug)
+    return {}
+
+
+@app.get("/api/projects/{pid}/graph")
+def graph_view(pid: int, q: str = "", _: User = Depends(user)):
+    g = Graph(pid)
+    ref = lambda n: {"name": n.name, "kind": n.kind, "path": n.path, "line": n.line}  # noqa: E731
+    hits = [n for name, ns in g.by_name.items() if q and q.lower() in name.lower() for n in ns][:20]
+    return {"nodes": len(g.nodes), "edges": sum(len(x) for x in g.out.values()), "groups": g.groups(),
+            "hits": [{**ref(n), "signature": n.signature, "callers": [ref(c) for c in g.callers(n.id)[:30]], "callees": [ref(c) for c in g.callees(n.id)[:30]]} for n in hits]}
+
+
+class LearningIn(BaseModel):
+    text: str = Field(min_length=3, max_length=2000)
+    rule: str = Field("", max_length=220)
+    path_glob: str = Field("", max_length=300)
+
+
+@app.get("/api/projects/{pid}/learnings")
+def learnings(pid: int, _: User = Depends(user)):
+    with session() as s:
+        return [{"id": x.id, "text": x.text, "rule": x.rule, "path_glob": x.path_glob, "author": x.author, "at": x.created_at}
+                for x in s.scalars(select(Learning).where(Learning.project_id == pid).order_by(Learning.id.desc()))]
+
+
+@app.post("/api/projects/{pid}/learnings")
+def add_learning(pid: int, data: LearningIn, u: User = Depends(admin)):
+    one(pid)
+    with session() as s:
+        s.add(Learning(project_id=pid, text=data.text, rule=data.rule, path_glob=data.path_glob, author=u.name))
+    audit(u, "added preference", data.text[:80])
+    return {}
+
+
+@app.delete("/api/learnings/{lid}")
+def drop_learning(lid: int, u: User = Depends(admin)):
+    with session() as s:
+        s.execute(delete(Learning).where(Learning.id == lid))
+    audit(u, "removed preference", str(lid))
+    return {}
+
+
+# ---- pages -----------------------------------------------------------------------------------
+
+@app.get("/healthz")
+def health():
+    with session() as s:
+        s.execute(select(1))
+    return {"ok": True}
+
+
+@app.get("/{name}")
+def asset(name: str):
+    if name in ("app.js", "style.css"):
+        return FileResponse(WEB / name)
+    raise HTTPException(404)
+
+
+@app.get("/")
+def home():
+    return FileResponse(WEB / "index.html")

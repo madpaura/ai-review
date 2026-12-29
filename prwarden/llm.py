@@ -1,0 +1,140 @@
+"""The language model, with a spending limit per project and every token recorded."""
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import anthropic
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import func, select
+
+from .config import settings
+from .db import Usage, now, session
+from .schema import ProjectSettings
+
+log = logging.getLogger(__name__)
+
+# USD per million tokens: input, cache read, output. Used for the budget and the dashboard, not for billing.
+PRICES = {
+    "claude-fable-5-2": (8, 0.20, 40), "claude-opus-5-6": (4, 0.20, 20), "claude-opus-5-5": (4, 0.20, 20),
+    "claude-sonnet-5-6": (2, 0.10, 10), "claude-sonnet-5-5": (2, 0.10, 10), "claude-haiku-5-5": (0.10, 0.01, 0.50),
+}
+
+
+class LLMUnavailable(RuntimeError):
+    """The model cannot be used now. The caller carries on without it and says so."""
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    params: dict[str, str]  # name -> description; all are strings
+    run: Callable[..., str]
+
+    def spec(self) -> dict:
+        return {"name": self.name, "description": self.description, "strict": True, "input_schema": {
+            "type": "object", "additionalProperties": False, "required": list(self.params),
+            "properties": {k: {"type": "string", "description": v} for k, v in self.params.items()}}}
+
+
+def month_spend(project_id: int) -> float:
+    start = now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    with session() as s:
+        return s.scalar(select(func.coalesce(func.sum(Usage.cost_usd), 0.0)).where(Usage.project_id == project_id, Usage.created_at >= start)) or 0.0
+
+
+class LLM:
+    def __init__(self, project_id: int, cfg: ProjectSettings):
+        self.project_id, self.cfg = project_id, cfg
+        self.model = cfg.review.model or settings.default_model
+        self._client: anthropic.Anthropic | None = None
+
+    def client(self) -> anthropic.Anthropic:
+        if not self._client:
+            try:
+                self._client = anthropic.Anthropic(max_retries=4)
+            except anthropic.AnthropicError as e:
+                raise LLMUnavailable(f"no model credentials: {e}") from None
+        return self._client
+
+    def check(self) -> None:
+        if not self.cfg.review.ai:
+            raise LLMUnavailable("AI review is turned off for this project")
+        limit = self.cfg.monthly_budget_usd
+        if limit and month_spend(self.project_id) >= limit:
+            raise LLMUnavailable(f"the monthly budget of ${limit:g} is used up")
+
+    def run(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None = None, tools: list[Tool] = (), max_turns: int = 16, effort: str = ""):
+        """Let the model work, using read-only tools if given, and return its text or a validated `schema` object."""
+        out: dict = {"effort": effort or self.cfg.review.effort}
+        if schema:
+            out["format"] = {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
+        messages: list[dict] = [{"role": "user", "content": prompt}]
+        by_name = {t.name: t for t in tools}
+        redo = 0
+        for turn in range(max_turns + 2):
+            self.check()
+            resp = self._send(system, messages, out, [t.spec() for t in tools])
+            self._record(purpose, resp)
+            if resp.stop_reason == "tool_use":
+                messages.append({"role": "assistant", "content": resp.content})
+                last = turn >= max_turns - 1
+                results = [{"type": "tool_result", "tool_use_id": b.id, **self._call(by_name, b, last)} for b in resp.content if b.type == "tool_use"]
+                messages.append({"role": "user", "content": results})
+                continue
+            if resp.stop_reason == "refusal":
+                raise LLMUnavailable("the model declined this request")
+            text = next((b.text for b in reversed(resp.content) if b.type == "text"), "")
+            if resp.stop_reason == "end_turn" and text:
+                if not schema:
+                    return text
+                try:
+                    return schema.model_validate_json(text)
+                except ValidationError as e:
+                    log.warning("model output did not validate: %s", e)
+            if redo:
+                raise LLMUnavailable(f"no usable answer from the model ({resp.stop_reason})")
+            redo += 1  # the same request can succeed the second time
+        raise LLMUnavailable("the model did not finish within its turn limit")
+
+    def _send(self, system: str, messages: list[dict], output: dict, tools: list[dict]):
+        try:
+            with self.client().beta.messages.stream(
+                model=self.model, max_tokens=64000, system=system, messages=messages, output_config=output, cache_control={"type": "ephemeral"},
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **({"tools": tools} if tools else {}),
+            ) as stream:
+                return stream.get_final_message()
+        except anthropic.AuthenticationError:
+            raise LLMUnavailable("the model rejected the API key") from None
+        except anthropic.APIStatusError as e:
+            raise LLMUnavailable(f"model error {e.status_code}: {e.message[:200]}") from None
+        except anthropic.APIConnectionError as e:
+            raise LLMUnavailable(f"cannot reach the model: {e}") from None
+        except (TypeError, anthropic.AnthropicError) as e:  # raised when no credentials are configured
+            raise LLMUnavailable(f"model client error: {str(e)[:200]}") from None
+
+    @staticmethod
+    def _call(tools: dict[str, Tool], block, last: bool) -> dict:
+        if last:
+            return {"content": "No lookups are left. Answer now with what you have.", "is_error": True}
+        tool = tools.get(block.name)
+        args = block.input if isinstance(block.input, dict) else {}
+        if not tool or set(args) != set(tool.params) or not all(isinstance(v, str) for v in args.values()):
+            return {"content": json.dumps({"error": "unknown tool or wrong arguments"}), "is_error": True}
+        try:
+            return {"content": tool.run(**args)[:20000] or "nothing found"}
+        except Exception as e:
+            log.exception("tool %s failed", block.name)
+            return {"content": f"error: {type(e).__name__}", "is_error": True}
+
+    def _record(self, purpose: str, resp) -> None:
+        u = resp.usage
+        write, read = u.cache_creation_input_tokens or 0, u.cache_read_input_tokens or 0
+        p = PRICES.get(resp.model) or PRICES["claude-opus-5-6"]
+        cost = (u.input_tokens * p[0] + write * p[0] * 1.25 + read * p[1] + u.output_tokens * p[2]) / 1e6
+        with session() as s:
+            s.add(Usage(project_id=self.project_id, purpose=purpose, model=resp.model, input_tokens=u.input_tokens + write,
+                        cached_tokens=read, output_tokens=u.output_tokens, cost_usd=cost))

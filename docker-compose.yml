@@ -1,0 +1,46 @@
+x-app: &app
+  build: .
+  image: prwarden/app:latest
+  restart: unless-stopped
+  environment: &env
+    PRW_DATABASE_URL: postgresql+psycopg://prwarden:${POSTGRES_PASSWORD:?set it in .env}@db/prwarden
+    PRW_SECRET_KEY: ${PRW_SECRET_KEY:?set it in .env}
+    PRW_ADMIN_PASSWORD: ${PRW_ADMIN_PASSWORD:?set it in .env}
+    PRW_PUBLIC_URL: ${PRW_PUBLIC_URL:?set it in .env}
+    PRW_SECURE_COOKIES: ${PRW_SECURE_COOKIES:-1}
+    PRW_MODEL: ${PRW_MODEL:-claude-opus-5-6}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    PRW_DATA_DIR: ${PRW_DATA_DIR:-/var/lib/prwarden}
+  depends_on:
+    db: { condition: service_healthy }
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment: { POSTGRES_USER: prwarden, POSTGRES_DB: prwarden, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck: { test: [CMD-SHELL, pg_isready -U prwarden], interval: 5s, retries: 20 }
+
+  server:
+    <<: *app
+    # Put a TLS proxy in front. Only this machine can reach the port until you change it.
+    ports: ["${PRW_LISTEN:-127.0.0.1:8080}:8080"]
+
+  worker:
+    <<: *app
+    command: [prwarden, worker]
+    volumes:
+      # The worker starts one container per review. Access to this socket equals root on the host, so give it a machine of its own.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The path must be the same inside and outside, because the host's Docker mounts it into the review containers.
+      - ${PRW_DATA_DIR:-/var/lib/prwarden}:${PRW_DATA_DIR:-/var/lib/prwarden}
+
+  # Only builds the image the reviews run in: docker compose build analyzer
+  analyzer:
+    build: ./analyzer
+    image: prwarden/analyzer:latest
+    profiles: [build]
+
+volumes:
+  db:

@@ -1,0 +1,58 @@
+rules:
+  - id: c-unbounded-copy
+    languages: [c, cpp]
+    severity: ERROR
+    message: This copy has no length limit and can overflow the destination.
+    metadata: {category: security, fix: 'Use `snprintf(dst, sizeof(dst), "%s", src)` and check the returned length.'}
+    pattern-either:
+      - pattern: strcpy($D, $S)
+      - pattern: strcat($D, $S)
+      - pattern: sprintf($D, ...)
+      - pattern: vsprintf($D, ...)
+      - pattern: gets($D)
+  - id: c-format-string
+    languages: [c, cpp]
+    severity: ERROR
+    message: The format string is not a constant, so its content can read or write memory.
+    metadata: {category: security, fix: 'Use `printf("%s", text)`.'}
+    patterns:
+      - pattern: printf($X)
+      - pattern-not: printf("...")
+  - id: c-alloc-size-multiplication
+    languages: [c, cpp]
+    severity: WARNING
+    message: The multiplication can overflow and allocate less memory than expected.
+    metadata: {category: memory, fix: 'Use `calloc(count, size)`, which checks for overflow.'}
+    patterns:
+      - pattern: malloc($A * $B)
+      - metavariable-regex: {metavariable: $A, regex: '^(?!sizeof|\d+$).*'}
+      - metavariable-regex: {metavariable: $B, regex: '^(?!\d+$).*'}
+  - id: c-realloc-same-pointer
+    languages: [c, cpp]
+    severity: ERROR
+    message: If realloc fails, the original pointer is lost and its memory leaks.
+    metadata: {category: memory, fix: 'Assign to a temporary, check it for NULL, then overwrite the original pointer.'}
+    pattern: $P = realloc($P, ...)
+  - id: isr-blocking-call
+    languages: [c, cpp]
+    severity: ERROR
+    message: $F can block or take unbounded time inside an interrupt handler.
+    metadata: {category: embedded, fix: 'Set a flag or queue the work and handle it in a task or the main loop.'}
+    patterns:
+      - pattern-inside: |
+          $R $H(...) { ... }
+      - metavariable-regex: {metavariable: $H, regex: '.*(_IRQHandler|_Handler|_ISR|_isr)$'}
+      - pattern: $F(...)
+      - metavariable-regex: {metavariable: $F, regex: '^(malloc|calloc|realloc|free|printf|puts|sprintf|snprintf|HAL_Delay|vTaskDelay|osDelay|delay_ms|sleep|usleep|xSemaphoreTake|xQueueSend|xQueueReceive|osMutexAcquire|pthread_mutex_lock)$'}
+  - id: isr-float
+    languages: [c, cpp]
+    severity: WARNING
+    message: Floating point in an interrupt handler adds FPU context stacking and latency.
+    metadata: {category: embedded, severity: low, fix: 'Use fixed point or defer the calculation.'}
+    patterns:
+      - pattern-inside: |
+          $R $H(...) { ... }
+      - metavariable-regex: {metavariable: $H, regex: '.*(_IRQHandler|_ISR|_isr)$'}
+      - pattern-either:
+          - pattern: float $X = ...;
+          - pattern: double $X = ...;

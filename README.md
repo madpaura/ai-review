@@ -1,0 +1,114 @@
+# PR Warden
+
+Self-hosted code review for GitHub, Bitbucket Cloud and Bitbucket Data Center. It reviews each pull request in a container made for that project, comments on the changed lines, answers questions in the comments, and reports a pass or fail status.
+
+![Overview](docs/overview.png)
+
+## Try it without any account
+
+Needs Docker, Python 3.12 or newer, and git.
+
+```bash
+docker build -t prwarden/analyzer analyzer
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/python tests/demo.py                          # http://localhost:8080, admin / demo-password
+```
+
+The demo reviews a small Cortex-M7 firmware with planted defects. The containers, tools and memory numbers are real. The Git host is simulated and the AI answers come from a script.
+
+## Install
+
+1. `cp .env.example .env` and fill it in.
+2. `sudo mkdir -p /var/lib/prwarden`
+3. `docker compose build analyzer && docker compose up -d --build`
+4. Put a TLS proxy in front of port 8080, so that Git hosts can reach `https://your-address/hooks/...`.
+5. Sign in as `admin`, choose **Projects, Add project**, and add the webhook it shows you to the repository.
+
+### Access each host needs
+
+| Host | Credential | Permissions |
+|---|---|---|
+| GitHub | GitHub App (best) or fine-grained token | Contents: read. Pull requests, Issues and Commit statuses: read and write |
+| Bitbucket Cloud | Repository access token, or Atlassian email with an API token | Repositories: read. Pull requests: write |
+| Bitbucket Data Center | HTTP access token for the repository | Repository write (needed for build status) |
+
+Use a separate bot account, so comments do not appear under a person's name. To block merging, make the `prwarden` status required in the host's branch rules.
+
+## What a review does
+
+1. Fetches the change and brings the code graph up to date with the base branch.
+2. **Static container:** lint, style, static analysis and security checks. No code from the pull request runs here.
+3. **Dynamic container:** build, tests, coverage, valgrind and the firmware memory check. It is separate, so code under test cannot alter the static results.
+4. Collects context: callers and callees from the graph, wiki pages and their rules, Jira tickets named in the title, branch or description, and team preferences.
+5. The model reviews the change and can look up code, symbols and wiki pages. A second pass tries to disprove each finding, and only those that survive are posted.
+6. Posts inline comments and one summary that is edited on later pushes. Findings that are gone get a "Fixed" reply. Nothing is posted twice.
+
+| Area | What is covered |
+|---|---|
+| Lint and style | ruff, biome, shellcheck, hadolint, yamllint, clang-format |
+| Static analysis | cppcheck (optional MISRA), clang-tidy, complexity, callers left behind by a changed signature |
+| Security | semgrep with the rules in `analyzer/prw_analyzer/rules` and your own in `.semgrep/`, bandit, committed secrets, vulnerable dependencies (osv.dev) |
+| Memory leaks | cppcheck and clang analyzer on the source, valgrind on your programs, AddressSanitizer and UBSan output from your tests |
+| Embedded | ITCM, DTCM, RAM and flash use against the base branch, placement plan, worst-case stack, DMA buffers in DTCM, blocking calls in interrupts |
+| Requirements | Each requirement in the linked ticket marked met, partial, missing or unclear |
+| Whole change | Risk, review time, suggested reviewers, missing tests, size limit, conflict markers, large binaries |
+| Anything else | Any command that writes SARIF, set under **Other tools** |
+
+## Chat
+
+Reply in a finding's thread, or write `@prwarden` and a question. Commands: `review`, `dismiss <reason>`, `ignore rule <reason>`, `remember <preference>`, `pause`, `resume`, `help`. Only repository members can use it. On Bitbucket the events do not say who is a member, so in public repositories list people under **Maintainers**.
+
+## Embedded projects
+
+Turn on **Embedded memory fitment**, then set the firmware build command and the ELF path. Memory regions come from the linker script's `MEMORY` block, or from **Regions** if you do not use GNU ld.
+
+- The build must find `arm-none-eabi-gcc` through `PATH`. A wrapper adds `-g -fcallgraph-info=su`, which gives source lines and stack use.
+- The placement plan uses interrupt call paths and names. Give it a CSV of `symbol,cycles` from a target run under **Cycle profile** to use measurements instead.
+- Stack depth leaves out calls through function pointers and into prebuilt libraries. It names the library calls it skipped.
+
+## A container per project
+
+Each run gets new containers with no network, no credentials, a read-only system, no privileges, and CPU, memory and process limits. For another toolchain, build your own image and enter it under **Container image**:
+
+```dockerfile
+FROM prwarden/analyzer:latest
+USER root
+COPY my-toolchain /opt/my-toolchain
+ENV PATH=/opt/my-toolchain/bin:$PATH
+USER 10001
+```
+
+The containers have no network, so dependencies must be in the image or the repository. Submodules and Git LFS files are not fetched.
+
+## Wiki and graph
+
+The **wiki** is written by the model from uploads (PDF, Word, HTML, Markdown, text), Confluence spaces and Jira queries. New documents are merged into topic pages with sources and checkable rules. Pages you edit are kept as you left them. The sync runs when you press the button, or from a scheduler that calls `POST /api/projects/<id>/sync`.
+
+The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. For each change it spreads out from the changed symbols over calls, types and includes, and combines that with word search.
+
+## Security
+
+- The worker controls Docker on its host, which equals root there. Run it on a machine of its own.
+- Code from forks is not built or run unless you allow it per project.
+- Pull request text cannot switch checks off: settings live in the dashboard only, the model can only write comments, and it cannot lower high, security or memory findings from the tools.
+- With AI review on, diffs, related code, tickets and wiki pages go to the Claude API. Claude Opus 5.6 needs 30-day data retention. Under zero data retention set `PRW_MODEL=claude-opus-5-5`, or turn AI review off to use the tools alone.
+- If the model declines a request, the API may answer with another Claude model (`fallbacks` in `prwarden/llm.py`).
+
+## Development
+
+```bash
+.venv/bin/pytest          # the flow tests need Docker and the analyzer image, and are skipped without them
+.venv/bin/ruff check .
+```
+
+| Path | Holds |
+|---|---|
+| `prwarden/pipeline.py` | one review from start to end |
+| `prwarden/review.py` | prompts and answer formats |
+| `prwarden/knowledge/` | code graph, wiki, Confluence and Jira |
+| `prwarden/providers/` | the Git hosts |
+| `prwarden/api.py`, `prwarden/web/` | webhooks, API and dashboard |
+| `analyzer/` | the review container |
+| `tests/fakes.py` | simulated hosts and model |
+
+Tables are created at first start. There are no migrations yet, so a release that changes a table needs one written by hand.
