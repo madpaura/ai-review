@@ -206,6 +206,11 @@ class Graph:
     def callees(self, node_id: int) -> list[Node]:
         return sorted([self.nodes[b] for b, k in self.out[node_id] if k in ("calls", "uses")], key=lambda n: (n.path, n.line))
 
+    def neighbours(self, touched: list[Touched]) -> set[str]:
+        """Names one call or use away from the changed symbols."""
+        ids = [n.id for t in touched for n in self.by_name.get(t.name, ()) if n.path == t.path]
+        return {x.name for i in ids for x in (*self.callers(i), *self.callees(i))} - {t.name for t in touched}
+
     def impact(self, touched: list[Touched], changed: set[str]) -> list[dict]:
         """Callers in files this change does not touch, for symbols whose signature changed or that are gone."""
         out = []

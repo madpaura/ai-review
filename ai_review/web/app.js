@@ -172,6 +172,15 @@ function memoryCard(m) {
     m.stack?.uncounted?.length > 0 && h("p", { class: "small" }, `Not counted, stack use unknown: ${m.stack.uncounted.join(", ")}`),
     m.moves.length > 0 && [h("h3", {}, "Placement plan"), h("p", { class: "small" }, m.profiled ? "Based on measured cycles." : "Based on names and interrupt call paths. Confirm with a profile."), table(["Symbol", "#Size", "From", "To", "Why"], m.moves.map(x => h("tr", {}, h("td", {}, h("code", {}, x.symbol)), h("td", { class: "num" }, bytes(x.size)), h("td", {}, x.from), h("td", {}, x.to), h("td", {}, x.why))))]);
 }
+function wikiCard(r) {
+  const c = r.metrics.context, rules = r.summary.rules || [], pages = l => l.map((p, i) => [i ? ", " : "", link(`#/projects/${r.project_id}/wiki?page=${encodeURIComponent(p)}`, p)]);
+  if (!c.rules_checked && !c.wiki_pages.length && !c.wiki_looked_up?.length) return null;
+  const order = ["broken", "unclear", "followed"], name = { broken: ["fail", "Broken"], unclear: ["", "Unclear"], followed: ["pass", "Followed"] };
+  return h("section", { class: "card" }, h("h2", {}, "Wiki"),
+    c.rules_checked > 0 && h("p", {}, `${plural(c.rules_checked, "rule")} held against this change, ${rules.length} touched by it.`),
+    rules.length > 0 && table(["Result", "Rule", "Page", "Why"], [...rules].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)).map(x => h("tr", {}, h("td", {}, mark(...name[x.status])), h("td", {}, inlineMd(x.rule)), h("td", {}, link(x.url.slice(x.url.indexOf("#")), x.page)), h("td", {}, inlineMd(x.note))))),
+    c.wiki_pages.length > 0 && h("p", { class: "small" }, "Pages given to the model: ", pages(c.wiki_pages)), c.wiki_looked_up?.length > 0 && h("p", { class: "small" }, "Pages it looked up: ", pages(c.wiki_looked_up)));
+}
 async function runPage(q, id) {
   const r = await api("/runs/" + id), s = r.summary, rank = ["critical", "high", "medium", "low", "info"];
   const item = f => h("div", { class: "finding" + (f.status === "open" ? "" : " closed") },
@@ -184,6 +193,7 @@ async function runPage(q, id) {
     h("p", {}, runState(r)), r.trial && h("div", { class: "notice" }, "This was a trial of prompts. Nothing was posted to the pull request, and it does not count in the metrics."), r.error && h("div", { class: "notice" }, r.error), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
     s.summary && h("section", { class: "card" }, h("h2", {}, "Summary"), md(s.summary), h("p", {}, h("strong", {}, "Risk: "), `${s.risk}. ${s.risk_reason}`), h("p", { class: "small" }, `About ${s.review_minutes} minutes for a person.${s.reviewers?.length ? ` Suggested reviewers: ${s.reviewers.join(", ")}.` : ""}`)),
     s.requirements?.length > 0 && h("section", { class: "card" }, h("h2", {}, "Requirements"), table(["Requirement", "Status", "Note"], s.requirements.map(x => h("tr", {}, h("td", {}, x.item), h("td", {}, cap(x.status)), h("td", {}, x.note))))),
+    r.metrics.context && r.metrics.ai && wikiCard(r),
     r.metrics.memory && memoryCard(r.metrics.memory),
     h("section", { class: "card" }, h("h2", {}, `Open findings (${open.length})`), open.length ? open.map(item) : h("p", {}, "None.")),
     closed.length > 0 && h("details", { class: "card" }, h("summary", {}, `Closed findings (${closed.length})`), closed.map(item)),

@@ -95,15 +95,20 @@ def all_pages(project_id: int) -> dict[int, WikiPage]:
         return {p.id: p for p in s.scalars(select(WikiPage).where(WikiPage.project_id == project_id).order_by(WikiPage.slug))}
 
 
-def search(project_id: int, query: str, symbols: set[str] = frozenset(), limit: int = 5) -> list[WikiPage]:
-    """Pages for a query. Naming a changed symbol links a document to the code, so it counts extra."""
+def search(project_id: int, query: str, symbols: set[str] = frozenset(), limit: int = 5, near: set[str] = frozenset()) -> list[WikiPage]:
+    """Pages for a query. Naming a changed symbol links a document to the code, so it counts extra.
+
+    `near` are symbols next to the changed ones in the code graph. They count less, and only up to a point.
+    """
     pages = all_pages(project_id)
     score = dict(BM25({i: f"{p.title} {p.title} {p.body} {' '.join(p.rules)}" for i, p in pages.items()}).search(query, 30)) if pages else {}
     for i, p in pages.items():
-        text = p.body + " ".join(p.rules)
-        hits = sum(1 for n in symbols if len(n) > 3 and re.search(rf"\b{re.escape(n)}\b", text))
-        if hits:
-            score[i] = score.get(i, 0) + 4 * hits
+        if p.slug == "code-map":
+            continue  # it names every main symbol, which says nothing about this change
+        named = set(re.findall(r"\w+", f"{p.title} {p.body} {' '.join(p.rules)}"))
+        extra = 4 * len([n for n in symbols if len(n) > 3 and n in named]) + min(1.5 * len([n for n in near - symbols if len(n) > 3 and n in named]), 6)
+        if extra:
+            score[i] = score.get(i, 0) + extra
     return [pages[i] for i, _ in sorted(score.items(), key=lambda t: -t[1])[:limit]]
 
 

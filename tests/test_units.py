@@ -2,12 +2,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
 
 import pytest
 
-from ai_review import extras, gitops, jobs, pipeline, render, sandbox, security
-from ai_review.db import Job, Project, session
+from ai_review import extras, gitops, jobs, pipeline, render, review, sandbox, security
+from ai_review.db import Job, Project, Source, WikiPage, session
 from ai_review.knowledge import graph, sources, wiki
+from ai_review.knowledge.cite import Library
 from ai_review.knowledge.parse import parse
 from ai_review.providers import BitbucketCloud, BitbucketDC, GitHub
 from ai_review.schema import ProjectSettings
@@ -159,6 +161,40 @@ def test_wiki_search_links_symbols_to_pages(project):
     wiki.save(project, wiki.Page(slug="A", title="Budget", body="`pid_step` must stay in ITCM", rules=[]), None)
     wiki.save(project, wiki.Page(slug="b", title="Other", body="nothing here", rules=[]), None)
     assert [p.slug for p in wiki.search(project, "zzz", {"pid_step"})] == ["a"]
+
+
+def test_neighbours_in_the_graph_pull_in_pages(project):
+    for slug, body in (("direct", "`pid_step` budget"), ("next-door", "`control_loop` period"), ("code-map", "`pid_step` `control_loop`"), ("far", "`uart_send`")):
+        wiki.save(project, wiki.Page(slug=slug, title="T", body=body, rules=[]), None)
+    assert [p.slug for p in wiki.search(project, "zzz", {"pid_step"}, near={"control_loop"})] == ["direct", "next-door"]
+
+
+def test_every_rule_is_read_when_there_are_many(project):
+    asked = []
+
+    class Model:
+        def run(self, purpose, system, prompt, schema, effort):
+            ids = re.findall(r"^\[(\S+)\]", prompt, re.M)
+            asked.append(ids)
+            return schema(ids=[i for i in ids if i.endswith("7")] + ["ghost#1"])
+    few = {"a#1": "short"}
+    assert review.pick_rules(Model(), few, [], []) == few and not asked
+    many = {f"p#{i}": "x" * 500 for i in range(300)}
+    kept = review.pick_rules(Model(), many, [], [])
+    assert len(asked) > 3 and [i for part in asked for i in part] == list(many)
+    assert set(kept) == {i for i in many if i.endswith("7")}
+
+
+def test_citations_link_and_unknown_ones_go(project):
+    with session() as s:
+        s.add(src := Source(project_id=project, kind="confluence", external_id="1", title="Timing [v2]", url="https://x.example/a (b)", text="t", digest="d"))
+        s.flush()
+        s.add(WikiPage(project_id=project, slug="timing", title="Timing", body="b", rules=["pid_step takes at most 40 us", "", "no malloc in ISRs"], source_ids=[src.id]))
+    lib = Library(project, list(wiki.all_pages(project).values()), [("FW-7 Filter", "text", "https://j.example/browse/FW-7")])
+    assert list(lib.rules) == ["timing#1", "timing#3"]
+    text = lib.basis(["[timing#3]", "timing", "fw-7", "nope"])
+    assert "rule \u201cno malloc in ISRs\u201d (from [Timing v2](https://x.example/a%20%28b%29))" in text and "[FW-7 Filter](https://j.example/browse/FW-7)" in text
+    assert text.count("[Timing](") == 1 and lib.basis(["nope"]) == ""
 
 
 def test_locked_page_is_kept(project):
