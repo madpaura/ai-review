@@ -89,7 +89,7 @@ pre code { background: none; padding: 0; overflow-wrap: normal; }
 .closed { opacity: .65; }
 .add { color: #006c10; } @media (prefers-color-scheme: dark) { .add { color: #53c556; } }
 .split { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
-@media (max-width: 760px) { .split { grid-template-columns: minmax(0, 1fr); } main, header { padding-left: 14px; padding-right: 14px; } .side .list { display: flex; flex-wrap: wrap; gap: 0 16px; } .side h3 { margin-top: 8px; } .bar.row { flex-wrap: wrap; } }
+@media (max-width: 760px) { .split { grid-template-columns: minmax(0, 1fr); } main, header { padding-left: 14px; padding-right: 14px; } .side h3 { margin-top: 8px; } }
 .side h3 { font-size: 13px; color: var(--ink2); font-weight: 500; } .side a { text-decoration: none; display: block; } .side a[aria-current] { font-weight: 600; color: var(--ink); }
 .bar.row { margin: 0; flex-wrap: nowrap; } button.link.danger { color: var(--critical); } input.code { font-family: ui-monospace, monospace; font-size: 13px; }
 .list { list-style: none; margin: 0; padding: 0; }
@@ -115,3 +115,4 @@ svg text { fill: var(--ink2); font-size: 12px; font-variant-numeric: tabular-num
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--page); padding: 9px 16px; border-radius: 8px; opacity: 0; transition: opacity .15s; pointer-events: none; max-width: 90vw; }
 #toast.on { opacity: 1; }
 details.card { overflow-x: clip; }
+@media (max-width: 760px) { .bar.row { flex-wrap: wrap; } .side .list { display: flex; flex-wrap: wrap; gap: 0 16px; } }
