@@ -1,6 +1,7 @@
 """Per-project settings. The dashboard form is generated from this same model."""
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -41,6 +42,8 @@ class Checks(Strict):
     dependencies: bool = Field(True, description="Known vulnerabilities in changed lock files, looked up at osv.dev.")
     leaks: bool = Field(True, description="Run the leak commands under valgrind.")
     coverage: bool = Field(True, description="Coverage of the changed lines.")
+    races: bool = Field(True, description="C and C++: data shared between interrupts, tasks and the main loop without protection. Runs when interrupt handlers or tasks are found.")
+    dma: bool = Field(True, description="C and C++: DMA buffers with missing cache maintenance, alignment or barriers, or on the stack.")
     misra: bool = Field(False, description="cppcheck's MISRA C addon (reports rule numbers).")
     max_complexity: int = Field(15, ge=1)
 
@@ -82,6 +85,32 @@ class Embedded(Strict):
     def inside(cls, v: str) -> str:
         if v.startswith("/") or ".." in v.split("/"):
             raise ValueError("must be a path inside the repository")
+        return v
+
+
+class Firmware(Strict):
+    """The names a project uses. The usual CMSIS, FreeRTOS, Zephyr, ThreadX, STM32 HAL, Xilinx and TI Hercules names are built in."""
+    interrupt_handlers: list[str] = Field(default_factory=list, description="Your interrupt handlers or callbacks, one regular expression per line, e.g. ^nand_.*_isr_cb$. Names like X_IRQHandler, interrupt attributes and registered handlers are found without this.")
+    task_functions: list[str] = Field(default_factory=list, description="Functions that a scheduler of your own calls, one regular expression per line.")
+    lock_functions: list[str] = Field(default_factory=list, description="Pairs that keep interrupts out, one pair per line, e.g. hal_lock hal_unlock")
+    multi_core: bool = Field(False, description="Two or more cores run this code and share memory. Turning interrupts off is then not enough. Leave it off for lockstep cores.")
+    atomic_bytes: Literal[1, 2, 4, 8] = Field(4, description="Largest value the processor reads or writes in one step.")
+    data_cache: Literal["auto", "on", "off"] = Field("auto", description="Auto looks for a cached core (Cortex-M7, M55, M85, R or A) in the build files, or code that turns the cache on.")
+    cache_line: Literal[0, 16, 32, 64, 128] = Field(0, description="Automatic picks 64 for Cortex-R52, R82 and A, otherwise 32.")
+    uncached_sections: list[str] = Field(default_factory=list, description="Sections or macros that put a buffer in non-cacheable memory, one regular expression per line.")
+    dma_transmit: list[str] = Field(default_factory=list, description="Your functions that start a DMA read from memory, one name per line. The first buffer in the call is checked.")
+    dma_receive: list[str] = Field(default_factory=list, description="Your functions that start a DMA write to memory, one name per line.")
+    cache_clean: list[str] = Field(default_factory=list, description="Your functions that write the data cache back, one name per line.")
+    cache_invalidate: list[str] = Field(default_factory=list, description="Your functions that invalidate the data cache, one name per line.")
+
+    @field_validator("interrupt_handlers", "task_functions", "uncached_sections", "dma_transmit", "dma_receive", "cache_clean", "cache_invalidate")
+    @classmethod
+    def patterns(cls, v: list[str]) -> list[str]:
+        for x in v:
+            try:
+                re.compile(x)
+            except re.error as e:
+                raise ValueError(f"{x} is not a valid regular expression: {e}") from None
         return v
 
 
@@ -141,6 +170,7 @@ class ProjectSettings(Strict):
     checks: Checks = Field(default_factory=Checks)
     build: Build = Field(default_factory=Build)
     embedded: Embedded = Field(default_factory=Embedded)
+    firmware: Firmware = Field(default_factory=Firmware)
     knowledge: Knowledge = Field(default_factory=Knowledge)
     sandbox: Sandbox = Field(default_factory=Sandbox)
     prompts: Prompts = Field(default_factory=Prompts)

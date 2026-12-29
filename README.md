@@ -92,6 +92,8 @@ Use a separate bot account, so comments do not appear under a person's name. To 
 | Security | semgrep with the rules in `analyzer/review_analyzer/rules` and your own in `.semgrep/`, bandit, committed secrets, vulnerable dependencies (osv.dev) |
 | Memory leaks | cppcheck and clang analyzer on the source, valgrind on your programs, AddressSanitizer and UBSan output from your tests |
 | Embedded | ITCM, DTCM, RAM and flash use against the base branch, placement plan, worst-case stack, DMA buffers in DTCM, blocking calls in interrupts |
+| Interrupts and tasks | Lost updates, torn 64-bit values and missing `volatile` in data shared between interrupts, RTOS tasks and the main loop |
+| Cache and DMA | Missing cache clean or invalidate, shared cache lines, missing barriers, DMA buffers on the stack |
 | Requirements | Each requirement in the linked ticket marked met, partial, missing or unclear |
 | Whole change | Risk, review time, suggested reviewers, missing tests, size limit, conflict markers, large binaries |
 | Anything else | Any command that writes SARIF, set under **Other tools** |
@@ -107,6 +109,17 @@ Turn on **Embedded memory fitment**, then set the firmware build command and the
 - The build must find `arm-none-eabi-gcc` through `PATH`. A wrapper adds `-g -fcallgraph-info=su`, which gives source lines and stack use.
 - The placement plan uses interrupt call paths and names. Give it a CSV of `symbol,cycles` from a target run under **Cycle profile** to use measurements instead.
 - Stack depth leaves out calls through function pointers and into prebuilt libraries. It names the library calls it skipped.
+
+### Shared data and DMA
+
+These two checks read the source, so they need no firmware build. They cover Cortex-M and Cortex-R and run on every C and C++ change. A finding is posted only if the change touches one side of the problem.
+
+- **Interrupts** are found by name (`X_IRQHandler`, `HAL_..._Callback`), by attribute or pragma (`interrupt("FIQ")`, `__irq`, `#pragma INTERRUPT`), and by registration (`XScuGic_Connect`, `NVIC_SetVector`, `IRQ_CONNECT`). **Tasks** come from FreeRTOS, CMSIS-RTOS, Zephyr, ThreadX, uC/OS, RT-Thread and pthread calls.
+- On Cortex-R, IRQ and FIQ are separate: turning off IRQ does not protect data that a FIQ handler changes. If several cores share memory, turn on **Several cores share memory**. Leave it off for lockstep cores.
+- Cache rules run only for a core with a data cache. CMSIS, Xilinx, TI Hercules and Zephyr cache calls are known, as are the CP15 instructions in your own assembly helpers.
+- Enter your own names under **Interrupts, tasks and DMA**: handlers, lock pairs, DMA start functions, cache functions and non-cacheable sections.
+
+The checks stay silent when they cannot tell. They do not follow calls through function pointers, C++ class members, function-like macros, array elements at a variable index, handlers entered only from assembly, or one interrupt preempting another. They do not read the MPU setup, so name your non-cacheable sections.
 
 ## A container per project
 
