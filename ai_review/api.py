@@ -279,21 +279,31 @@ class LlmIn(BaseModel):
 
 @app.get("/api/llm")
 def get_llm(_: User = Depends(admin)):
-    cfg, key = server()
-    return {"settings": cfg.model_dump(), "schema": LlmServer.model_json_schema(), "key": "saved" if key else "environment" if os.environ.get("ANTHROPIC_API_KEY") else "", "default_model": settings.default_model}
+    with session() as s:
+        row = s.get(ServerSettings, 1)
+    held = unseal(row.llm_key) if row else {}
+    keys = {p: "saved" if held.get(p) else "" for p in ("anthropic", "openai", "compatible")}
+    if not keys["anthropic"] and os.environ.get("ANTHROPIC_API_KEY"):
+        keys["anthropic"] = "environment"
+    return {"settings": server()[0].model_dump(), "schema": LlmServer.model_json_schema(), "keys": keys, "default_model": settings.default_model}
 
 
 @app.put("/api/llm")
 def save_llm(data: LlmIn, u: User = Depends(admin)):
     if data.settings.base_url and not re.match(r"https?://[^/\s]+", data.settings.base_url):
         raise HTTPException(422, f"{data.settings.base_url} is not a web address")
+    who = data.settings.provider
+    if who == "compatible" and not data.settings.base_url:
+        raise HTTPException(422, "A compatible server needs its address, e.g. http://10.0.0.5:8000/v1")
+    if who != "anthropic" and not data.settings.model:
+        raise HTTPException(422, "Name the model to use.")
     with session() as s:
         row = s.get(ServerSettings, 1) or ServerSettings(id=1, llm_key="")
         row.llm = data.settings.model_dump()
         if data.key != "":
-            row.llm_key = seal({"key": data.key.strip()}) if data.key else ""
+            row.llm_key = seal({**unseal(row.llm_key), who: (data.key or "").strip()})
         s.add(row)
-    audit(u, "changed the model connection", "key changed" if data.key != "" else "")
+    audit(u, "changed the model connection", who + (", key changed" if data.key != "" else ""))
     return {}
 
 
@@ -342,7 +352,7 @@ def view(p: Project) -> dict:
 
 @app.get("/api/schema")
 def schema(_: User = Depends(user)):
-    return {"settings": ProjectSettings.model_json_schema(), "secrets": SECRET_NAMES, "prompts": prompts.DEFAULTS, "default_model": server()[0].model or settings.default_model, "default_image": settings.default_image}
+    return {"settings": ProjectSettings.model_json_schema(), "secrets": SECRET_NAMES, "prompts": prompts.DEFAULTS, "default_model": LLM(0, ProjectSettings()).model, "default_image": settings.default_image}
 
 
 @app.get("/api/projects")

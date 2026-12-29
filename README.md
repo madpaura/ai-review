@@ -30,13 +30,27 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 
 | Where | What |
 |---|---|
-| **Settings** | Model key, model, and the address of a gateway if you use one. A key saved here takes the place of `ANTHROPIC_API_KEY` |
+| **Settings** | Model provider, key, model and server address. A Claude key saved here takes the place of `ANTHROPIC_API_KEY` |
 | Project, **Access and secrets** | Git host token or GitHub App, webhook secret, Confluence and Jira login. Jira can have its own login |
 | Project, **Confluence and Jira** | Addresses, spaces, and the Jira query |
 | Project, **Review** | Model, effort, guidelines, chat name, and what to post. The monthly budget is at the top of the page |
 | Project, **Prompts** | The text the model gets for reviewing, double-checking, chat and wiki writing. **Try on a pull request** shows the result in the dashboard and posts nothing |
 
 **Test connections** checks the Git host, model, Confluence and Jira with the saved settings. Keys and tokens are stored encrypted with `AI_REVIEW_SECRET_KEY` and are never sent back to the browser. `.env` holds only what the server needs to start.
+
+### Models
+
+| Provider | Uses | Notes |
+|---|---|---|
+| Claude | Messages API | The default. Costs are estimated from built-in prices |
+| OpenAI | Responses API | Pick this for OpenAI's own models |
+| OpenAI-compatible server | Chat Completions | vLLM, Ollama, LM Studio, LiteLLM, OpenRouter and others |
+
+- The model must support tool calls. For vLLM, start the server with `--enable-auto-tool-choice` and a `--tool-call-parser`. The connection test sends a tool, so it reports a server that refuses them.
+- Reviews send large prompts. Use a model with at least 128K tokens of context and set the server to allow it (Ollama's default is much smaller), or lower **Lines to review** in the project.
+- For a model on the same machine as Docker, use `http://host.docker.internal:PORT/v1`, not `localhost`.
+- Enter the prices to get costs and to make the monthly budget work. Without them, usage counts as free.
+- If a server refuses a reasoning effort or a JSON schema, the review goes on without it. An answer that does not fit the expected format gets one more try.
 
 ### Access each host needs
 
@@ -105,7 +119,7 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 - The worker controls Docker on its host, which equals root there. Run it on a machine of its own.
 - Code from forks is not built or run unless you allow it per project.
 - Pull request text cannot switch checks off: settings live in the dashboard only, the model can only write comments, and it cannot lower high, security or memory findings from the tools.
-- With AI review on, diffs, related code, tickets and wiki pages go to the Claude API. Claude Opus 5.6 needs 30-day data retention. Under zero data retention choose `claude-opus-5-5` under **Settings**, or turn AI review off to use the tools alone.
+- With AI review on, diffs, related code, tickets and wiki pages go to the model provider you chose. Claude Opus 5.6 needs 30-day data retention. Under zero data retention choose `claude-opus-5-5` under **Settings**, or turn AI review off to use the tools alone.
 - If the model declines a request, the API may answer with another Claude model . Turn that off under **Settings**.
 
 ## Development
@@ -118,6 +132,7 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 | Path | Holds |
 |---|---|
 | `ai_review/pipeline.py` | one review from start to end |
+| `ai_review/llm.py`, `ai_review/openai_api.py` | Claude, and the two OpenAI formats |
 | `ai_review/prompts.py` | the built-in prompts |
 | `ai_review/review.py` | what the model is given and its answer formats |
 | `ai_review/knowledge/` | code graph, wiki, Confluence and Jira |

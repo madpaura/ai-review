@@ -200,9 +200,9 @@ async function projectsPage() {
 // The settings form is built from the server's schema, so a new option needs no work here.
 const WORDS = { ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
-  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
+  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
   max_documents: "Documents, at most", image: "Container image", cpus: "CPUs", memory_mb: "Memory (MB)", run_fork_code: "Run code from forks", api_url: "Server address", monthly_budget_usd: "Monthly model budget (USD)", custom: "Commands", timeout: "Time limit (seconds)" };
-const OPTION = { bearer: "Bearer token (standard)", x_api_key: "x-api-key header" };
+const OPTION = { anthropic: "Claude", openai: "OpenAI", compatible: "OpenAI-compatible server", bearer: "Bearer token (standard)", x_api_key: "x-api-key header" };
 const LONG = /guidelines|command$/;
 function control(name, sc, value, root) {
   if (sc.$ref) sc = { ...root.$defs[sc.$ref.split("/").pop()], ...sc };
@@ -231,12 +231,24 @@ function secretBox(input, label, saved, removable = true) {
 }
 async function serverPage() {
   const d = await api("/llm"), fs = Object.fromEntries(Object.entries(d.schema.properties).map(([n, sc]) => [n, control(n, sc, d.settings[n], d.schema)])), out = h("div", { id: "checks" });
-  const key = secretBox(h("input", { type: "password", autocomplete: "off" }), "Key", d.key === "saved"), model = fs.model.el.querySelector("input"); model.placeholder = d.default_model;
+  const at = n => fs[n].el.querySelector("input, select"), keyBox = h("div"), note = h("p", { class: "small" }), forClaude = ["key_type", "fallback"], forOthers = ["price_input", "price_output"];
+  let key;
+  // Each provider keeps its own key, model and address, so changing the choice never mixes them.
+  const kept = { [d.settings.provider]: [d.settings.model, d.settings.base_url] }; let shown = d.settings.provider;
+  const pick = () => {
+    const who = at("provider").value, claude = who === "anthropic", state = d.keys[who];
+    if (who !== shown) { kept[shown] = [at("model").value, at("base_url").value]; [at("model").value, at("base_url").value] = kept[who] || ["", ""]; shown = who; }
+    key = secretBox(h("input", { type: "password", autocomplete: "off" }), "Key", state === "saved"); keyBox.replaceChildren(key.el);
+    at("model").placeholder = claude ? d.default_model : ""; at("base_url").placeholder = { anthropic: "https://api.anthropic.com", openai: "https://api.openai.com/v1", compatible: "" }[who];
+    for (const n of forClaude) fs[n].el.hidden = !claude; for (const n of forOthers) fs[n].el.hidden = claude;
+    note.textContent = { saved: "A key is saved here, encrypted.", environment: "Using the key from the server's environment. A key saved here takes its place.", "": who === "compatible" ? "No key saved. Many self-hosted servers do not need one." : "No key yet. Reviews run with tools only until you add one." }[state];
+  };
+  at("provider").addEventListener("change", pick); pick();
   const save = async () => { const k = key.get(); await api("/llm", "PUT", { settings: Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()])), key: k === null ? null : k.trim() }); };
   return [h("h1", {}, "Settings"), h("p", { class: "sub" }, "The language model that every project uses. Each project can still pick its own model, effort, budget and prompts."),
     h("form", { onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Language model"),
-      h("p", { class: "small" }, { saved: "A key is saved here, encrypted.", environment: "Using the key from the server's environment. A key saved here takes its place.", "": "No key yet. Reviews run with tools only until you add one." }[d.key]),
-      h("div", { class: "fields" }, key.el, Object.values(fs).map(f => f.el))),
+      note,
+      h("div", { class: "fields" }, fs.provider.el, keyBox, Object.entries(fs).filter(([n]) => n !== "provider").map(([, f]) => f.el))),
       h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/llm/test", "POST"); await render(); $("#checks")?.replaceChildren(checkList([r])); }) }, "Save and test"))), out];
 }
 

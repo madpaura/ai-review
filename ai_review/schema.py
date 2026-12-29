@@ -124,10 +124,13 @@ class Prompts(Strict):
 
 class LlmServer(Strict):
     """One model connection for the whole installation, set on the Settings page."""
+    provider: Literal["anthropic", "openai", "compatible"] = Field("anthropic", description="Compatible covers any server with OpenAI's Chat Completions format, such as vLLM, Ollama, LM Studio, LiteLLM or OpenRouter.")
     model: str = Field("", description="Model id that projects use unless they name their own.")
-    base_url: str = Field("", description="Only for a gateway that speaks the Claude Messages API. Empty uses api.anthropic.com.")
+    base_url: str = Field("", description="Needed for a compatible server, e.g. http://10.0.0.5:8000/v1. Otherwise only for a gateway.")
     key_type: Literal["bearer", "x_api_key"] = Field("bearer", description="Change this only if your gateway asks for the x-api-key header.")
     fallback: bool = Field(True, description="If the model declines a request, let another Claude model answer. Turn off if your gateway rejects it.")
+    price_input: float = Field(0, ge=0, description="USD per million tokens. At 0, cost shows as zero and the monthly budget has no effect.")
+    price_output: float = Field(0, ge=0, description="USD per million tokens.")
 
 
 class ProjectSettings(Strict):
@@ -141,7 +144,7 @@ class ProjectSettings(Strict):
     prompts: Prompts = Field(default_factory=Prompts)
     custom: list[Custom] = Field(default_factory=list, description="Any other tool that writes SARIF.")
     api_url: str = Field("", description="API address for GitHub Enterprise or Bitbucket Data Center.")
-    monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit.")
+    monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit. Models outside Claude need their prices under Settings.")
 
 
 SECRET_NAMES = {

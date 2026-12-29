@@ -10,6 +10,7 @@ import anthropic
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 
+from . import openai_api
 from .config import settings
 from .db import ServerSettings, Usage, now, session
 from .schema import LlmServer, ProjectSettings
@@ -48,17 +49,20 @@ def month_spend(project_id: int) -> float:
 
 
 def server() -> tuple[LlmServer, str]:
-    """The connection saved in the dashboard. Whatever is empty there comes from the environment."""
+    """The connection saved in the dashboard, with the key for its provider. Claude can also take its key from the environment."""
     with session() as s:
         row = s.get(ServerSettings, 1)
-    return (LlmServer.model_validate(row.llm), unseal(row.llm_key).get("key", "")) if row else (LlmServer(), "")
+    if not row:
+        return LlmServer(), ""
+    cfg = LlmServer.model_validate(row.llm)
+    return cfg, unseal(row.llm_key).get(cfg.provider, "")  # a key never goes to another provider
 
 
 class LLM:
     def __init__(self, project_id: int, cfg: ProjectSettings):
         self.project_id, self.cfg = project_id, cfg
         self.server, self.key = server()
-        self.model = cfg.review.model or self.server.model or settings.default_model
+        self.model = cfg.review.model or self.server.model or (settings.default_model if self.server.provider == "anthropic" else "")
         self._client: anthropic.Anthropic | None = None
 
     def client(self) -> anthropic.Anthropic:
@@ -75,17 +79,25 @@ class LLM:
     def check(self) -> None:
         if not self.cfg.review.ai:
             raise LLMUnavailable("AI review is turned off for this project")
+        if not self.model:
+            raise LLMUnavailable("no model is named under Settings")
         limit = self.cfg.monthly_budget_usd
         if limit and month_spend(self.project_id) >= limit:
             raise LLMUnavailable(f"the monthly budget of ${limit:g} is used up")
 
     def probe(self) -> str:
         """One small request, made the way reviews make theirs. Returns the model that answered."""
+        if self.server.provider != "anthropic":
+            self.check()
+            ping = Tool("ping", "Does nothing.", {"word": "Any word"}, str)  # reviews need tools, so a server without them should fail here
+            return self._ask(self._talk("This is a connection test. Do not use the tool.", "Reply with OK.", None, [ping], "low", tries=1, timeout=90)).model
         self._client = self.client().with_options(max_retries=1, timeout=40)
         return self._send("This is a connection test.", [{"role": "user", "content": "Reply with OK."}], {"effort": "low"}, [], 2000).model
 
     def run(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None = None, tools: list[Tool] = (), max_turns: int = 16, effort: str = ""):
         """Let the model work, using read-only tools if given, and return its text or a validated `schema` object."""
+        if self.server.provider != "anthropic":
+            return self._run_openai(purpose, system, prompt, schema, tools, max_turns, effort)
         out: dict = {"effort": effort or self.cfg.review.effort}
         if schema:
             out["format"] = {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
@@ -133,6 +145,48 @@ class LLM:
         except (TypeError, anthropic.AnthropicError) as e:  # raised when no credentials are configured
             raise LLMUnavailable(f"model client error: {str(e)[:200]}") from None
 
+    def _talk(self, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[Tool], effort: str, **kw) -> openai_api.Talk:
+        s = self.server
+        return openai_api.Talk(s.provider, s.base_url, self.key, self.model, system, prompt, schema, [t.spec() for t in tools], effort, **kw)
+
+    @staticmethod
+    def _ask(talk: openai_api.Talk) -> openai_api.Reply:
+        try:
+            return talk.send()
+        except openai_api.ApiError as e:
+            raise LLMUnavailable(str(e)) from None
+
+    def _run_openai(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[Tool], max_turns: int, effort: str):
+        talk = self._talk(system, prompt, schema, tools, effort or self.cfg.review.effort)
+        by_name = {t.name: t for t in tools}
+        redo = 0
+        for turn in range(max_turns + 2):
+            self.check()
+            r = self._ask(talk)
+            s = self.server
+            self._save_usage(purpose, r.model, r.input_tokens, r.cached_tokens, r.output_tokens, ((r.input_tokens + r.cached_tokens) * s.price_input + r.output_tokens * s.price_output) / 1e6)
+            if r.calls:
+                talk.final = turn >= max_turns - 1
+                for c in r.calls:
+                    talk.result(c, self._call(by_name, c, talk.final)["content"])
+                continue
+            if r.refused:
+                raise LLMUnavailable("the model declined this request")
+            problem = "it was cut off" if r.cut_off else "it was empty"
+            if r.text and not r.cut_off:
+                if not schema:
+                    return r.text
+                try:
+                    return schema.model_validate_json(openai_api.find_json(r.text))
+                except ValidationError as e:
+                    problem = str(e)
+                    log.warning("model output did not validate: %s", e)
+            if redo:
+                raise LLMUnavailable("no usable answer from the model" + (", it was cut off" if r.cut_off else ""))
+            redo += 1
+            talk.repair(problem)
+        raise LLMUnavailable("the model did not finish within its turn limit")
+
     @staticmethod
     def _call(tools: dict[str, Tool], block, last: bool) -> dict:
         if last:
@@ -152,6 +206,8 @@ class LLM:
         write, read = u.cache_creation_input_tokens or 0, u.cache_read_input_tokens or 0
         p = PRICES.get(resp.model) or PRICES["claude-opus-5-6"]
         cost = (u.input_tokens * p[0] + write * p[0] * 1.25 + read * p[1] + u.output_tokens * p[2]) / 1e6
+        self._save_usage(purpose, resp.model, u.input_tokens + write, read, u.output_tokens, cost)
+
+    def _save_usage(self, purpose: str, model: str, new: int, cached: int, output: int, cost: float) -> None:
         with session() as s:
-            s.add(Usage(project_id=self.project_id, purpose=purpose, model=resp.model, input_tokens=u.input_tokens + write,
-                        cached_tokens=read, output_tokens=u.output_tokens, cost_usd=cost))
+            s.add(Usage(project_id=self.project_id, purpose=purpose, model=model[:60], input_tokens=new, cached_tokens=cached, output_tokens=output, cost_usd=cost))

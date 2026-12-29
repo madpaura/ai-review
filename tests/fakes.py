@@ -50,7 +50,8 @@ class Fake:
     def __init__(self, root: Path, repo: dict):
         self.root, self.repo, self.calls, self.comments, self.prompts, self.statuses = root, repo, [], {}, [], []
         self.next_id, self.ai_turns = 100, 0
-        self.reject_batch = False
+        self.reject_batch = self.garble = False
+        self.openai_calls: list[dict] = []
         self.auth: dict[str, dict] = {}  # last sign-in headers per path
         outer = self
 
@@ -68,7 +69,10 @@ class Fake:
                 data = json.loads(body) if body[:1] in (b"{", b"[") else {}
                 if path == "/v1/messages":
                     return self.stream(outer.model(data))
-                code, out = outer.route(self.command, path, data, self.headers)
+                if path in ("/v1/chat/completions", "/v1/responses"):
+                    code, out = outer.openai(path, data)
+                else:
+                    code, out = outer.route(self.command, path, data, self.headers)
                 raw = json.dumps(out).encode()
                 self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers()
                 self.wfile.write(raw)
@@ -114,6 +118,31 @@ class Fake:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     # -- the model
+    def openai(self, path: str, d: dict) -> tuple[int, dict]:
+        """The same scripted model behind both OpenAI formats, as strict about options as the real servers we know."""
+        new = path.endswith("responses")
+        self.openai_calls.append(d)
+        no = lambda text: (400, {"error": {"message": text}})  # noqa: E731
+        if not new and d.get("tools") and "response_format" in d:
+            return no("response_format cannot be combined with tools")
+        if d["model"] == "plain-model" and "reasoning_effort" in d:
+            return no("Unrecognized request argument supplied: reasoning_effort")
+        if d["model"] == "gpt-new" and not new and d.get("tools"):
+            return no("Function tools with reasoning_effort are not supported for gpt-new in /v1/chat/completions. Use /v1/responses instead.")
+        system, items = (d["instructions"], d["input"]) if new else (d["messages"][0]["content"], d["messages"][1:])
+        schema = d.get("text", {}).get("format", {}).get("schema") if new else json.loads(m[1]) if (m := re.search(r"<schema>(.*)</schema>", system, re.S)) else None
+        req = {"model": "claude-opus-5-6", "system": system, "messages": items, "output_config": {"format": {"schema": schema}} if schema else {}}
+        out = self.model(req)["content"][0]
+        usage = {"input_tokens": 9000, "output_tokens": 1200, "input_tokens_details": {"cached_tokens": 4000}}
+        if self.garble and schema and out["type"] == "text":
+            self.garble, out = False, {"type": "text", "text": "Sorry, here is half: {\"summary\": "}
+        if new:
+            item = {"type": "function_call", "call_id": "c1", "name": out["name"], "arguments": json.dumps(out["input"])} if out["type"] == "tool_use" else {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": out["text"]}]}
+            return 200, {"model": d["model"], "status": "completed", "output": [{"type": "reasoning", "id": "r1", "summary": [], "encrypted_content": "x"}, item], "usage": usage}
+        call = out["type"] == "tool_use"
+        msg = {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": out["name"], "arguments": json.dumps(out["input"])}}]} if call else {"role": "assistant", "content": f"<think>hm {{</think>\n```json\n{out['text']}\n```" if schema else out["text"]}
+        return 200, {"model": d["model"], "choices": [{"message": msg, "finish_reason": "tool_calls" if call else "stop"}], "usage": {"prompt_tokens": 9000, "completion_tokens": 1200, "prompt_tokens_details": {"cached_tokens": 4000}}}
+
     def model(self, req: dict) -> dict:
         self.prompts.append(req)
         assert req["model"] == "claude-opus-5-6"

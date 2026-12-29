@@ -2,6 +2,7 @@ x-app: &app
   build: .
   image: ai-review/app:latest
   restart: unless-stopped
+  extra_hosts: ["host.docker.internal:host-gateway"]  # to reach a model server on this machine
   environment: &env
     AI_REVIEW_DATABASE_URL: postgresql+psycopg://ai_review:${POSTGRES_PASSWORD:?set it in .env}@db/ai_review
     AI_REVIEW_SECRET_KEY: ${AI_REVIEW_SECRET_KEY:?set it in .env}
