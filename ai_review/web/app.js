@@ -208,18 +208,18 @@ async function projectsPage() {
 }
 
 // The settings form is built from the server's schema, so a new option needs no work here.
-const WORDS = { ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
+const WORDS = { races: "Shared data races", dma: "Cache and DMA safety", data_cache: "Data cache", cache_line: "Cache line (bytes)", atomic_bytes: "Largest atomic access (bytes)", multi_core: "Several cores share memory", lock_functions: "Lock and unlock functions", dma_transmit: "DMA transmit functions", dma_receive: "DMA receive functions", cache_clean: "Cache clean functions", cache_invalidate: "Cache invalidate functions", ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
   warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
   max_documents: "Documents, at most", update: "Update the wiki", image: "Container image", cpus: "CPUs", memory_mb: "Memory (MB)", run_fork_code: "Run code from forks", api_url: "Server address", monthly_budget_usd: "Monthly model budget (USD)", custom: "Commands", timeout: "Time limit (seconds)" };
-const OPTION = { anthropic: "Claude", openai: "OpenAI", compatible: "OpenAI-compatible server", bearer: "Bearer token (standard)", x_api_key: "x-api-key header" };
+const OPTION = { 0: "Automatic", anthropic: "Claude", openai: "OpenAI", compatible: "OpenAI-compatible server", bearer: "Bearer token (standard)", x_api_key: "x-api-key header" };
 const LONG = /guidelines|command$/;
 function control(name, sc, value, root) {
   if (sc.$ref) sc = { ...root.$defs[sc.$ref.split("/").pop()], ...sc };
   const id = "f-" + Math.random().toString(36).slice(2), title = WORDS[name] || cap(name.replaceAll("_", " ")), note = sc.description && h("p", { class: "small" }, sc.description);
   if (sc.type === "boolean") { const c = h("input", { type: "checkbox", id, checked: value }); return { el: h("div", { class: "field check" }, c, h("label", { htmlFor: id }, title), note), get: () => c.checked }; }
   let c, get;
-  if (sc.enum) { c = h("select", { id }, sc.enum.map(o => h("option", { value: o, selected: o === value }, OPTION[o] || cap(o)))); get = () => c.value; }
+  if (sc.enum) { c = h("select", { id }, sc.enum.map(o => h("option", { value: o, selected: o === value }, OPTION[o] || cap(String(o))))); get = () => sc.enum.find(o => String(o) === c.value); }
   else if (sc.type === "array" && sc.items?.type === "string") { c = h("textarea", { id, class: "code", value: value.join("\n") }); get = () => c.value.split("\n").map(x => x.trim()).filter(Boolean); }
   else if (sc.type === "array") {
     const fields = Object.keys(root.$defs[sc.items.$ref.split("/").pop()].properties);
@@ -229,7 +229,7 @@ function control(name, sc, value, root) {
   else { c = LONG.test(name) ? h("textarea", { id, value, class: name === "guidelines" ? "" : "code" }) : h("input", { id, value }); get = () => c.value.trim(); }
   return { el: h("div", { class: "field" + (c.tagName === "TEXTAREA" && name === "guidelines" ? " wide" : "") }, h("label", { htmlFor: id }, title), c, note), get };
 }
-const SECTIONS = { review: "Review", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", knowledge: "Confluence and Jira", sandbox: "Container" };
+const SECTIONS = { review: "Review", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Confluence and Jira", sandbox: "Container" };
 const checkList = rs => h("section", { class: "card", role: "status" }, h("h2", {}, "Connections"), table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message)))));
 // A password box for a value the server holds but never sends back, with a way to remove it.
 function secretBox(input, label, saved, removable = true) {

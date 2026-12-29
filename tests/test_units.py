@@ -314,6 +314,12 @@ def test_ignore_globs():
     assert not pipeline.ignored("src/a.c", "**/vendor/**")
 
 
+def test_firmware_patterns_are_checked():
+    ProjectSettings.model_validate({"firmware": {"interrupt_handlers": ["^nand_.*_cb$"]}})
+    with pytest.raises(ValueError, match="not a valid regular expression"):
+        ProjectSettings.model_validate({"firmware": {"interrupt_handlers": ["nand_("]}})
+
+
 def test_embedded_paths_stay_in_the_repository():
     with pytest.raises(ValueError):
         ProjectSettings.model_validate({"embedded": {"elf": "../../etc/passwd"}})
