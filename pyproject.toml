@@ -3,7 +3,7 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "prwarden"
+name = "ai-review"
 version = "0.1.0"
 description = "Self-hosted AI code review for GitHub and Bitbucket pull requests"
 requires-python = ">=3.12"
@@ -18,12 +18,12 @@ dependencies = [
 dev = ["pytest>=8", "ruff"]
 
 [project.scripts]
-prwarden = "prwarden.cli:main"
+ai-review = "ai_review.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["prwarden*"]
+include = ["ai_review*"]
 [tool.setuptools.package-data]
-prwarden = ["web/*"]
+ai_review = ["web/*"]
 
 [tool.ruff]
 line-length = 140

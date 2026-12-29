@@ -13,10 +13,10 @@ RUN python3 -m venv /opt/tools && /opt/tools/bin/pip install --no-cache-dir \
       ruff==0.* bandit==1.* semgrep==1.* yamllint==1.* detect-secrets==1.* \
       lizard==1.* hadolint-bin==2.* pyelftools==0.* pytest pytest-cov
 RUN npm install -g @biomejs/biome@2
-COPY prw_analyzer /opt/prw/prw_analyzer
-ENV PATH=/opt/tools/bin:$PATH PYTHONPATH=/opt/prw PYTHONDONTWRITEBYTECODE=1 \
+COPY review_analyzer /opt/review/review_analyzer
+ENV PATH=/opt/tools/bin:$PATH PYTHONPATH=/opt/review PYTHONDONTWRITEBYTECODE=1 \
     SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0 HOME=/tmp
 RUN useradd -u 10001 -m sandbox
 USER 10001
 WORKDIR /tmp
-ENTRYPOINT ["/opt/tools/bin/python", "-m", "prw_analyzer"]
+ENTRYPOINT ["/opt/tools/bin/python", "-m", "review_analyzer"]

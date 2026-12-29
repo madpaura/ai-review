@@ -26,14 +26,14 @@ def run_phase(phase: str, slug: str, run_id: int, work: Path, cfg: ProjectSettin
         d.mkdir(exist_ok=True)
         d.chmod(0o777)  # the container user has its own uid
     image = cfg.sandbox.image or settings.default_image
-    name = f"prw-{slug}-{run_id}-{phase}"
+    name = f"ai-review-{slug}-{run_id}-{phase}"
     timeout = 1800 if phase == "static" else cfg.build.timeout * 6
-    cmd = ["docker", "run", "--rm", "--name", name, "--label", f"prwarden.project={slug}", "--label", f"prwarden.run={run_id}",
+    cmd = ["docker", "run", "--rm", "--name", name, "--label", f"ai-review.project={slug}", "--label", f"ai-review.run={run_id}",
            "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
            "--user", "10001:10001", "--pids-limit", "1024", "--cpus", str(cfg.sandbox.cpus),
            "--memory", f"{cfg.sandbox.memory_mb}m", "--memory-swap", f"{cfg.sandbox.memory_mb}m",
            "--tmpfs", "/tmp:exec,size=1g", "-v", f"{work}/in:/in:ro", "-v", f"{work}/head:/src:ro", "-v", f"{work}/base:/base:ro",
-           "-v", f"{scratch}:/work", "-v", f"{out}:/out", "--entrypoint", "/opt/tools/bin/python", image, "-m", "prw_analyzer", phase]
+           "-v", f"{scratch}:/work", "-v", f"{out}:/out", "--entrypoint", "/opt/tools/bin/python", image, "-m", "review_analyzer", phase]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:

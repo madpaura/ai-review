@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-MARK = "<!-- prwarden -->"  # on every comment we write, so we never answer ourselves
+MARK = "<!-- ai-review -->"  # on every comment we write, so we never answer ourselves
 
 
 @dataclass

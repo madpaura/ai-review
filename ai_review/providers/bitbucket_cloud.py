@@ -3,7 +3,7 @@ from __future__ import annotations
 from .base import MARK, PR, Event, Inline, Message, Provider, basic, diff_block
 
 # Bitbucket shows HTML comments as text, so our own comments carry a plain signature instead.
-SIGN = "*PR Warden*"
+SIGN = "*ai-review*"
 
 
 class BitbucketCloud(Provider):
@@ -93,7 +93,7 @@ class BitbucketCloud(Provider):
 
     def status(self, sha: str, state: str, text: str, url: str) -> None:
         self.call("POST", f"/repositories/{self.repo}/commit/{sha}/statuses/build", json={
-            "key": "prwarden", "name": "PR Warden", "state": {"pending": "INPROGRESS", "success": "SUCCESSFUL"}.get(state, "FAILED"),
+            "key": "ai-review", "name": "ai-review", "state": {"pending": "INPROGRESS", "success": "SUCCESSFUL"}.get(state, "FAILED"),
             "description": text[:200], "url": url})
 
 

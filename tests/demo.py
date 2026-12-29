@@ -12,19 +12,19 @@ import tempfile
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
-root = Path(tempfile.mkdtemp(prefix="prwarden-demo-"))
+root = Path(tempfile.mkdtemp(prefix="ai-review-demo-"))
 PORT = int(os.environ.get("PORT", "8080"))
-os.environ |= {"PRW_DATA_DIR": str(root / "data"), "PRW_ADMIN_PASSWORD": "demo-password", "PRW_SECURE_COOKIES": "0", "ANTHROPIC_API_KEY": "demo", "PRW_PUBLIC_URL": f"http://localhost:{PORT}"}
+os.environ |= {"AI_REVIEW_DATA_DIR": str(root / "data"), "AI_REVIEW_ADMIN_PASSWORD": "demo-password", "AI_REVIEW_SECURE_COOKIES": "0", "ANTHROPIC_API_KEY": "demo", "AI_REVIEW_PUBLIC_URL": f"http://localhost:{PORT}"}
 
 from fakes import Fake, make_repo, publish, sh  # noqa: E402
 
 repo = make_repo(root)
 fake = Fake(root, repo)
-os.environ |= {"ANTHROPIC_BASE_URL": fake.url, "PRW_OSV_URL": fake.url}
+os.environ |= {"ANTHROPIC_BASE_URL": fake.url, "AI_REVIEW_OSV_URL": fake.url}
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from prwarden import api, jobs, worker  # noqa: E402
+from ai_review import api, jobs, worker  # noqa: E402
 
 HOOK = {"action": "opened", "pull_request": {"number": 1, "user": {"login": "sam"}, "author_association": "MEMBER"}}
 
@@ -34,7 +34,7 @@ def drain() -> None:
         pass
 
 
-with TestClient(api.app, headers={"X-PRWarden": "1"}) as c:
+with TestClient(api.app, headers={"X-AI-Review": "1"}) as c:
     c.post("/api/login", json={"name": "admin", "password": "demo-password"})
     p = c.post("/api/projects", json={"name": "Motor firmware (demo)", "provider": "github", "repo": "acme/firmware", "secrets": {"token": "t", "webhook_secret": "s"}, "settings": {
         "api_url": fake.url + "/api/v3", "knowledge": {"jira_url": fake.url},

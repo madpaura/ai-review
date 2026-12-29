@@ -5,12 +5,12 @@ import os
 
 import pytest
 
-from prwarden import extras, gitops, jobs, pipeline, render, sandbox, security
-from prwarden.db import Job, Project, session
-from prwarden.knowledge import graph, sources, wiki
-from prwarden.knowledge.parse import parse
-from prwarden.providers import BitbucketCloud, BitbucketDC, GitHub
-from prwarden.schema import ProjectSettings
+from ai_review import extras, gitops, jobs, pipeline, render, sandbox, security
+from ai_review.db import Job, Project, session
+from ai_review.knowledge import graph, sources, wiki
+from ai_review.knowledge.parse import parse
+from ai_review.providers import BitbucketCloud, BitbucketDC, GitHub
+from ai_review.schema import ProjectSettings
 
 
 @pytest.fixture
@@ -162,7 +162,7 @@ def test_wiki_search_links_symbols_to_pages(project):
 
 
 def test_locked_page_is_kept(project):
-    from prwarden.db import WikiPage
+    from ai_review.db import WikiPage
     with session() as s:
         s.add(WikiPage(project_id=project, slug="x", title="T", body="mine", locked=True, rules=[], source_ids=[]))
     assert not wiki.save(project, wiki.Page(slug="x", title="T", body="model", rules=[]), None)

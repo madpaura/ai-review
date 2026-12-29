@@ -1,4 +1,4 @@
-"""python -m prw_analyzer static|dynamic
+"""python -m review_analyzer static|dynamic
 
 /in/config.json  settings and changed lines (read-only)
 /src, /base      the two checkouts (read-only)

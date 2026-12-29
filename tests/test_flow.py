@@ -10,8 +10,8 @@ from fakes import Fake, make_repo, publish, sh
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from prwarden import api, config, extras, jobs, worker
-from prwarden.db import FindingRow, Learning, Run, Usage, session
+from ai_review import api, config, extras, jobs, worker
+from ai_review.db import FindingRow, Learning, Run, Usage, session
 
 IMAGE = config.settings.default_image
 has_image = shutil.which("docker") and subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode == 0
@@ -35,7 +35,7 @@ def world(tmp_path, monkeypatch):
     fake = Fake(tmp_path, repo)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", fake.url)
     monkeypatch.setattr(extras, "settings", type("S", (), {"osv_url": fake.url}))
-    with TestClient(api.app, headers={"X-PRWarden": "1"}) as c:
+    with TestClient(api.app, headers={"X-AI-Review": "1"}) as c:
         assert c.post("/api/login", json={"name": "admin", "password": "test-password"}).status_code == 200
         yield fake, repo, c
     fake.server.shutdown()
@@ -113,10 +113,10 @@ def test_github_review_chat_and_second_push(world):
     say("Is this real?"); drain()
     assert "16 characters" in replies()[-1] and "@everyone" not in replies()[-1]
     n = len(replies())
-    say("@prwarden help", "NONE", 901); drain()
+    say("@ai-review help", "NONE", 901); drain()
     assert len(replies()) == n
     assert say(replies()[-1], cid=902).json()["status"] == "ignored"
-    say("@prwarden remember we never use strcpy", cid=903); drain()
+    say("@ai-review remember we never use strcpy", cid=903); drain()
     with session() as s:
         assert s.scalar(select(Learning).where(Learning.project_id == p["id"])).text == "we never use strcpy"
 
@@ -146,7 +146,7 @@ def test_github_review_chat_and_second_push(world):
 ])
 def test_bitbucket_without_a_model(world, provider, headers, event, monkeypatch):
     fake, _, c = world
-    monkeypatch.setattr("prwarden.providers.bitbucket_cloud.BitbucketCloud.clone_url", lambda self: f"{fake.url}/acme/firmware.git")
+    monkeypatch.setattr("ai_review.providers.bitbucket_cloud.BitbucketCloud.clone_url", lambda self: f"{fake.url}/acme/firmware.git")
     p = add(c, fake, provider, review={"ai": False}, build={}, embedded={})
     assert hook(c, p, headers, event).json()["status"] == "queued"
     drain()
@@ -164,7 +164,7 @@ def test_api_needs_sign_in_and_header(world):
         assert anon.post("/api/login", json={"name": "admin", "password": "test-password"}).status_code == 403
         assert anon.get("/").status_code == 200 and anon.get("/api.py").status_code == 404
     c.post("/api/users", json={"name": "vi", "password": "0123456789", "role": "viewer"})
-    with TestClient(api.app, headers={"X-PRWarden": "1"}) as v:
+    with TestClient(api.app, headers={"X-AI-Review": "1"}) as v:
         v.post("/api/login", json={"name": "vi", "password": "0123456789"})
         assert v.get("/api/projects").status_code == 200
         assert v.get("/api/users").status_code == 403 and v.post("/api/projects", json={"name": "x", "provider": "github", "repo": "a/b"}).status_code == 403

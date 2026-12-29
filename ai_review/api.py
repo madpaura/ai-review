@@ -48,7 +48,7 @@ from .security import check_password, hash_password, seal, token_hash, unseal, v
 
 log = logging.getLogger(__name__)
 WEB = Path(__file__).parent / "web"
-COOKIE = "prw_session"
+COOKIE = "ai_review_session"
 
 
 def bootstrap() -> None:
@@ -72,14 +72,14 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="PR Warden", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="ai-review", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
     # Browsers cannot add this header across sites without permission, which we never give.
-    if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD") and request.headers.get("x-prwarden") != "1":
-        return JSONResponse({"detail": "missing X-PRWarden header"}, 403)
+    if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD") and request.headers.get("x-ai-review") != "1":
+        return JSONResponse({"detail": "missing X-AI-Review header"}, 403)
     r = await call_next(request)
     r.headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     r.headers["X-Content-Type-Options"] = "nosniff"

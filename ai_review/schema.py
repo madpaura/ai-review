@@ -28,7 +28,7 @@ class Review(Strict):
     max_inline: int = Field(25, ge=0, le=100, description="Most inline comments per review.")
     ignore: list[str] = Field(default_factory=lambda: ["**/vendor/**", "**/node_modules/**", "**/third_party/**", "**/*.min.js", "**/*.lock", "**/package-lock.json"], description="Paths to leave out, one glob per line.")
     guidelines: str = Field("", description="Team conventions, in plain words, given to the model on every review.")
-    trigger: str = Field("@prwarden", description="What to type in a comment to talk to the reviewer.")
+    trigger: str = Field("@ai-review", description="What to type in a comment to talk to the reviewer.")
     maintainers: list[str] = Field(default_factory=list, description="Accounts that may always use chat commands. Repository members already can.")
     max_diff_lines: int = Field(6000, ge=100, description="Largest change the model reviews in full. The biggest files beyond it are listed as not reviewed.")
 

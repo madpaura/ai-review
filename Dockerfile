@@ -6,8 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /app
 COPY pyproject.toml ./
-COPY prwarden ./prwarden
+COPY ai_review ./ai_review
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir .
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1
 EXPOSE 8080
-CMD ["prwarden", "server", "--host", "0.0.0.0"]
+CMD ["ai-review", "server", "--host", "0.0.0.0"]

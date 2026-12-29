@@ -33,7 +33,7 @@ def compiler_output(ctx: Ctx, text: str) -> None:
 
 
 def valgrind(ctx: Ctx, commands: list[str], timeout: int) -> None:
-    logs = ctx.root / ".prw-valgrind"
+    logs = ctx.root / ".review-valgrind"
     logs.mkdir(exist_ok=True)
     lost = errors = 0
     for n, cmd in enumerate(commands):

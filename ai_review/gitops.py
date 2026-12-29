@@ -42,15 +42,15 @@ def fetch(project_id: int, host: Provider, pr: PR | None = None, branch: str = "
     d = mirror(project_id)
     ref = branch or (pr.base_ref if pr else "")
     # A ref beginning with a dash would be read as an option; refs/heads/... never does.
-    git(["fetch", "-q", "--no-tags", host.clone_url(), f"+refs/heads/{ref}:refs/prw/base/{ref}"], d, host.git_header())
-    tip = git(["rev-parse", f"refs/prw/base/{ref}"], d).strip()
+    git(["fetch", "-q", "--no-tags", host.clone_url(), f"+refs/heads/{ref}:refs/ai-review/base/{ref}"], d, host.git_header())
+    tip = git(["rev-parse", f"refs/ai-review/base/{ref}"], d).strip()
     if not pr:
         return d, tip, tip
     url, src = host.head_source(pr)
     # A fork may live elsewhere; do not send our credential to it unless it is the same host.
     same = url.split("/")[:3] == host.clone_url().split("/")[:3]
-    git(["fetch", "-q", "--no-tags", url, f"+{src}:refs/prw/pr/{pr.number}"], d, host.git_header() if same else "")
-    head = git(["rev-parse", f"refs/prw/pr/{pr.number}"], d).strip()
+    git(["fetch", "-q", "--no-tags", url, f"+{src}:refs/ai-review/pr/{pr.number}"], d, host.git_header() if same else "")
+    head = git(["rev-parse", f"refs/ai-review/pr/{pr.number}"], d).strip()
     return d, git(["merge-base", tip, head], d).strip(), head
 
 

@@ -242,7 +242,7 @@ def plan(img: Image, scores: dict[str, float], reach: dict[str, int], reserve: f
 
 def build_flags_shim(work: Path) -> dict:
     """Put a compiler wrapper first on PATH so any build system emits stack and debug data."""
-    shim = work / ".prw-shim"
+    shim = work / ".review-shim"
     shim.mkdir(exist_ok=True)
     for cc in ("arm-none-eabi-gcc", "arm-none-eabi-g++"):
         real = shutil.which(cc)

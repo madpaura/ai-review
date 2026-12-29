@@ -12,7 +12,7 @@ def inline(f: dict, trigger: str) -> str:
     body = f"{ICON[f['severity']]} **{f['severity'].capitalize()}** · {f['category']}\n\n{clean(f['message'])}"
     if f.get("fix"):
         body += f"\n\n**How to fix:** {clean(f['fix'])}"
-    src = "AI review" if f["tool"] == "ai" else f"{f['tool']} `{f['rule']}`"
+    src = "AI finding" if f["tool"] == "ai" else f"{f['tool']} `{f['rule']}`"
     also = f", also {', '.join(f['also'])}" if f.get("also") else ""
     return body + f"\n\n{src}{also}. Reply with a question, or with `{trigger} dismiss`."
 

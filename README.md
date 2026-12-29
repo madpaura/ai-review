@@ -1,4 +1,4 @@
-# PR Warden
+# ai-review
 
 Self-hosted code review for GitHub, Bitbucket Cloud and Bitbucket Data Center. It reviews each pull request in a container made for that project, comments on the changed lines, answers questions in the comments, and reports a pass or fail status.
 
@@ -9,7 +9,7 @@ Self-hosted code review for GitHub, Bitbucket Cloud and Bitbucket Data Center. I
 Needs Docker, Python 3.12 or newer, and git.
 
 ```bash
-docker build -t prwarden/analyzer analyzer
+docker build -t ai-review/analyzer analyzer
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/python tests/demo.py                          # http://localhost:8080, admin / demo-password
 ```
@@ -19,7 +19,7 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 ## Install
 
 1. `cp .env.example .env` and fill it in.
-2. `sudo mkdir -p /var/lib/prwarden`
+2. `sudo mkdir -p /var/lib/ai-review`
 3. `docker compose build analyzer && docker compose up -d --build`
 4. Put a TLS proxy in front of port 8080, so that Git hosts can reach `https://your-address/hooks/...`.
 5. Sign in as `admin`, choose **Projects, Add project**, and add the webhook it shows you to the repository.
@@ -32,7 +32,7 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 | Bitbucket Cloud | Repository access token, or Atlassian email with an API token | Repositories: read. Pull requests: write |
 | Bitbucket Data Center | HTTP access token for the repository | Repository write (needed for build status) |
 
-Use a separate bot account, so comments do not appear under a person's name. To block merging, make the `prwarden` status required in the host's branch rules.
+Use a separate bot account, so comments do not appear under a person's name. To block merging, make the `ai-review` status required in the host's branch rules.
 
 ## What a review does
 
@@ -47,7 +47,7 @@ Use a separate bot account, so comments do not appear under a person's name. To 
 |---|---|
 | Lint and style | ruff, biome, shellcheck, hadolint, yamllint, clang-format |
 | Static analysis | cppcheck (optional MISRA), clang-tidy, complexity, callers left behind by a changed signature |
-| Security | semgrep with the rules in `analyzer/prw_analyzer/rules` and your own in `.semgrep/`, bandit, committed secrets, vulnerable dependencies (osv.dev) |
+| Security | semgrep with the rules in `analyzer/review_analyzer/rules` and your own in `.semgrep/`, bandit, committed secrets, vulnerable dependencies (osv.dev) |
 | Memory leaks | cppcheck and clang analyzer on the source, valgrind on your programs, AddressSanitizer and UBSan output from your tests |
 | Embedded | ITCM, DTCM, RAM and flash use against the base branch, placement plan, worst-case stack, DMA buffers in DTCM, blocking calls in interrupts |
 | Requirements | Each requirement in the linked ticket marked met, partial, missing or unclear |
@@ -56,7 +56,7 @@ Use a separate bot account, so comments do not appear under a person's name. To 
 
 ## Chat
 
-Reply in a finding's thread, or write `@prwarden` and a question. Commands: `review`, `dismiss <reason>`, `ignore rule <reason>`, `remember <preference>`, `pause`, `resume`, `help`. Only repository members can use it. On Bitbucket the events do not say who is a member, so in public repositories list people under **Maintainers**.
+Reply in a finding's thread, or write `@ai-review` and a question. Commands: `review`, `dismiss <reason>`, `ignore rule <reason>`, `remember <preference>`, `pause`, `resume`, `help`. Only repository members can use it. On Bitbucket the events do not say who is a member, so in public repositories list people under **Maintainers**.
 
 ## Embedded projects
 
@@ -71,7 +71,7 @@ Turn on **Embedded memory fitment**, then set the firmware build command and the
 Each run gets new containers with no network, no credentials, a read-only system, no privileges, and CPU, memory and process limits. For another toolchain, build your own image and enter it under **Container image**:
 
 ```dockerfile
-FROM prwarden/analyzer:latest
+FROM ai-review/analyzer:latest
 USER root
 COPY my-toolchain /opt/my-toolchain
 ENV PATH=/opt/my-toolchain/bin:$PATH
@@ -91,8 +91,8 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 - The worker controls Docker on its host, which equals root there. Run it on a machine of its own.
 - Code from forks is not built or run unless you allow it per project.
 - Pull request text cannot switch checks off: settings live in the dashboard only, the model can only write comments, and it cannot lower high, security or memory findings from the tools.
-- With AI review on, diffs, related code, tickets and wiki pages go to the Claude API. Claude Opus 5.6 needs 30-day data retention. Under zero data retention set `PRW_MODEL=claude-opus-5-5`, or turn AI review off to use the tools alone.
-- If the model declines a request, the API may answer with another Claude model (`fallbacks` in `prwarden/llm.py`).
+- With AI review on, diffs, related code, tickets and wiki pages go to the Claude API. Claude Opus 5.6 needs 30-day data retention. Under zero data retention set `AI_REVIEW_MODEL=claude-opus-5-5`, or turn AI review off to use the tools alone.
+- If the model declines a request, the API may answer with another Claude model (`fallbacks` in `ai_review/llm.py`).
 
 ## Development
 
@@ -103,11 +103,11 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 
 | Path | Holds |
 |---|---|
-| `prwarden/pipeline.py` | one review from start to end |
-| `prwarden/review.py` | prompts and answer formats |
-| `prwarden/knowledge/` | code graph, wiki, Confluence and Jira |
-| `prwarden/providers/` | the Git hosts |
-| `prwarden/api.py`, `prwarden/web/` | webhooks, API and dashboard |
+| `ai_review/pipeline.py` | one review from start to end |
+| `ai_review/review.py` | prompts and answer formats |
+| `ai_review/knowledge/` | code graph, wiki, Confluence and Jira |
+| `ai_review/providers/` | the Git hosts |
+| `ai_review/api.py`, `ai_review/web/` | webhooks, API and dashboard |
 | `analyzer/` | the review container |
 | `tests/fakes.py` | simulated hosts and model |
 

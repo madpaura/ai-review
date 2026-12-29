@@ -113,7 +113,7 @@ class Reviewer:
         with repo_lock(pid):
             repo, self.base_sha, head_sha = gitops.fetch(pid, self.host, self.pr)
             self.pr.head_sha = head_sha
-            tip = gitops.git(["rev-parse", f"refs/prw/base/{self.pr.base_ref}"], repo).strip()
+            tip = gitops.git(["rev-parse", f"refs/ai-review/base/{self.pr.base_ref}"], repo).strip()
             kg.index(pid, repo, tip)
         self.head, self.base = self.work / "head", self.work / "base"
         gitops.export(repo, head_sha, self.head)

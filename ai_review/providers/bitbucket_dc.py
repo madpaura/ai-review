@@ -81,5 +81,5 @@ class BitbucketDC(Provider):
 
     def status(self, sha: str, state: str, text: str, url: str) -> None:
         self.call("POST", f"/rest/build-status/1.0/commits/{sha}", json={
-            "key": "prwarden", "name": "PR Warden", "state": {"pending": "INPROGRESS", "success": "SUCCESSFUL"}.get(state, "FAILED"),
+            "key": "ai-review", "name": "ai-review", "state": {"pending": "INPROGRESS", "success": "SUCCESSFUL"}.get(state, "FAILED"),
             "description": text[:255], "url": url})

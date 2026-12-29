@@ -130,4 +130,4 @@ class GitHub(Provider):
         self.call("POST", f"/repos/{self.repo}/pulls/{number}/comments/{comment_id}/replies", ok_missing=True, json={"body": f"{body}\n{MARK}"})
 
     def status(self, sha: str, state: str, text: str, url: str) -> None:
-        self.call("POST", f"/repos/{self.repo}/statuses/{sha}", json={"state": state, "context": "prwarden", "description": text[:140], "target_url": url})
+        self.call("POST", f"/repos/{self.repo}/statuses/{sha}", json={"state": state, "context": "ai-review", "description": text[:140], "target_url": url})

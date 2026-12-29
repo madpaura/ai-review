@@ -1,16 +1,16 @@
 x-app: &app
   build: .
-  image: prwarden/app:latest
+  image: ai-review/app:latest
   restart: unless-stopped
   environment: &env
-    PRW_DATABASE_URL: postgresql+psycopg://prwarden:${POSTGRES_PASSWORD:?set it in .env}@db/prwarden
-    PRW_SECRET_KEY: ${PRW_SECRET_KEY:?set it in .env}
-    PRW_ADMIN_PASSWORD: ${PRW_ADMIN_PASSWORD:?set it in .env}
-    PRW_PUBLIC_URL: ${PRW_PUBLIC_URL:?set it in .env}
-    PRW_SECURE_COOKIES: ${PRW_SECURE_COOKIES:-1}
-    PRW_MODEL: ${PRW_MODEL:-claude-opus-5-6}
+    AI_REVIEW_DATABASE_URL: postgresql+psycopg://ai_review:${POSTGRES_PASSWORD:?set it in .env}@db/ai_review
+    AI_REVIEW_SECRET_KEY: ${AI_REVIEW_SECRET_KEY:?set it in .env}
+    AI_REVIEW_ADMIN_PASSWORD: ${AI_REVIEW_ADMIN_PASSWORD:?set it in .env}
+    AI_REVIEW_PUBLIC_URL: ${AI_REVIEW_PUBLIC_URL:?set it in .env}
+    AI_REVIEW_SECURE_COOKIES: ${AI_REVIEW_SECURE_COOKIES:-1}
+    AI_REVIEW_MODEL: ${AI_REVIEW_MODEL:-claude-opus-5-6}
     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-    PRW_DATA_DIR: ${PRW_DATA_DIR:-/var/lib/prwarden}
+    AI_REVIEW_DATA_DIR: ${AI_REVIEW_DATA_DIR:-/var/lib/ai-review}
   depends_on:
     db: { condition: service_healthy }
 
@@ -18,28 +18,28 @@ services:
   db:
     image: postgres:17
     restart: unless-stopped
-    environment: { POSTGRES_USER: prwarden, POSTGRES_DB: prwarden, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
+    environment: { POSTGRES_USER: ai_review, POSTGRES_DB: ai_review, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
     volumes: [db:/var/lib/postgresql/data]
-    healthcheck: { test: [CMD-SHELL, pg_isready -U prwarden], interval: 5s, retries: 20 }
+    healthcheck: { test: [CMD-SHELL, pg_isready -U ai_review], interval: 5s, retries: 20 }
 
   server:
     <<: *app
     # Put a TLS proxy in front. Only this machine can reach the port until you change it.
-    ports: ["${PRW_LISTEN:-127.0.0.1:8080}:8080"]
+    ports: ["${AI_REVIEW_LISTEN:-127.0.0.1:8080}:8080"]
 
   worker:
     <<: *app
-    command: [prwarden, worker]
+    command: [ai-review, worker]
     volumes:
       # The worker starts one container per review. Access to this socket equals root on the host, so give it a machine of its own.
       - /var/run/docker.sock:/var/run/docker.sock
       # The path must be the same inside and outside, because the host's Docker mounts it into the review containers.
-      - ${PRW_DATA_DIR:-/var/lib/prwarden}:${PRW_DATA_DIR:-/var/lib/prwarden}
+      - ${AI_REVIEW_DATA_DIR:-/var/lib/ai-review}:${AI_REVIEW_DATA_DIR:-/var/lib/ai-review}
 
   # Only builds the image the reviews run in: docker compose build analyzer
   analyzer:
     build: ./analyzer
-    image: prwarden/analyzer:latest
+    image: ai-review/analyzer:latest
     profiles: [build]
 
 volumes:

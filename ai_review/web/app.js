@@ -23,7 +23,7 @@ const S = (tag, a = {}, ...kids) => {
 
 async function api(path, method = "GET", body) {
   const file = body instanceof FormData;
-  const r = await fetch("/api" + path, { method, headers: { "X-PRWarden": "1", ...(body && !file ? { "Content-Type": "application/json" } : {}) }, body: file ? body : body && JSON.stringify(body) });
+  const r = await fetch("/api" + path, { method, headers: { "X-AI-Review": "1", ...(body && !file ? { "Content-Type": "application/json" } : {}) }, body: file ? body : body && JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== "/login") { me = null; showLogin(); throw new Error("Sign in first."); }
   if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.map?.(d => `${d.loc?.at(-1)}: ${d.msg}`).join("; ") || `Error ${r.status}`);
@@ -151,7 +151,7 @@ async function overview(q) {
       h("section", { class: "card" }, h("h2", {}, "Model cost per day"), columns(m.days, [{ name: "Cost", values: m.spend, cls: "b1" }], v => "$" + v.toFixed(2), false), asTable(["Day", "#Cost"], m.days.map((d, i) => [day(d), "$" + m.spend[i].toFixed(2)]).filter((_, i) => m.spend[i]))),
       names.length && h("section", { class: "card" }, h("h2", {}, `Memory fill, ${mem.at(-1).project}`), legend(names), lines(mem, names, 85), asTable(["Review", ...names.map(n => "#" + n)], mem.map(p => [when(p.at), ...names.map(n => (p.regions[n] ?? "–") + "%")])))),
     h("section", { class: "card" }, h("h2", {}, "Rules and their outcome"), h("p", { class: "small" }, "A rule that is mostly dismissed is noise. Silence it under the project's Preferences."),
-      m.rules.length ? table(["Rule", "#Found", "#Fixed", "#Dismissed", "#Open"], m.rules.map(r => h("tr", {}, h("td", { class: "wrap" }, `${r.tool === "ai" ? "AI review" : r.tool} / ${r.rule}`), [r.total, r.fixed, r.dismissed, r.open].map(n => h("td", { class: "num" }, n))))) : h("p", {}, "Nothing yet.")),
+      m.rules.length ? table(["Rule", "#Found", "#Fixed", "#Dismissed", "#Open"], m.rules.map(r => h("tr", {}, h("td", { class: "wrap" }, `${r.tool === "ai" ? "AI finding" : r.tool} / ${r.rule}`), [r.total, r.fixed, r.dismissed, r.open].map(n => h("td", { class: "num" }, n))))) : h("p", {}, "Nothing yet.")),
   ];
 }
 
@@ -175,7 +175,7 @@ function memoryCard(m) {
 async function runPage(q, id) {
   const r = await api("/runs/" + id), s = r.summary, rank = ["critical", "high", "medium", "low", "info"];
   const item = f => h("div", { class: "finding" + (f.status === "open" ? "" : " closed") },
-    h("div", { class: "head" }, mark(f.severity, cap(f.severity)), h("span", { class: "small wrap" }, `${f.tool === "ai" ? "AI review" : f.tool} / ${f.rule}`), f.path && h("code", {}, f.path + (f.line ? `:${f.line}` : "")), f.status !== "open" && h("span", { class: "small" }, cap(f.status)),
+    h("div", { class: "head" }, mark(f.severity, cap(f.severity)), h("span", { class: "small wrap" }, `${f.tool === "ai" ? "AI finding" : f.tool} / ${f.rule}`), f.path && h("code", {}, f.path + (f.line ? `:${f.line}` : "")), f.status !== "open" && h("span", { class: "small" }, cap(f.status)),
       me.role === "admin" && f.status !== "fixed" && h("button", { onclick: act(async () => { await api("/findings/" + f.id, "PATCH", { status: f.status === "open" ? "dismissed" : "open" }); await render(); }) }, f.status === "open" ? "Dismiss" : "Reopen")),
     md(f.message), f.fix && h("div", {}, h("h3", {}, "How to fix"), md(f.fix)), f.suggestion != null && h("div", {}, h("h3", {}, `Replace ${f.line === f.end_line ? "line " + f.line : `lines ${f.line} to ${f.end_line}`} with`), h("pre", {}, h("code", {}, f.suggestion || "(nothing, delete it)"))));
   const by = st => r.findings.filter(f => f.status === st).sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
@@ -198,7 +198,7 @@ async function projectsPage() {
 }
 
 // The settings form is built from the server's schema, so a new option needs no work here.
-const WORDS = { ai: "AI review", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
+const WORDS = { ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
   warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
   max_documents: "Documents, at most", image: "Container image", cpus: "CPUs", memory_mb: "Memory (MB)", run_fork_code: "Run code from forks", api_url: "Server address", monthly_budget_usd: "Monthly model budget (USD)", custom: "Commands", timeout: "Time limit (seconds)" };
@@ -293,7 +293,7 @@ async function accountPage() {
 function showLogin() {
   top_.hidden = true;
   const n = h("input", { autocomplete: "username", required: true }), p = h("input", { type: "password", autocomplete: "current-password", required: true });
-  main.replaceChildren(h("div", { class: "card login" }, h("h1", {}, "PR Warden"), h("form", { onsubmit: act(async () => { me = await api("/login", "POST", { name: n.value, password: p.value }); await render(); }) }, h("label", { class: "f" }, h("span", {}, "Name"), n), h("label", { class: "f" }, h("span", {}, "Password"), p), h("button", { class: "main" }, "Sign in"))));
+  main.replaceChildren(h("div", { class: "card login" }, h("h1", {}, "ai-review"), h("form", { onsubmit: act(async () => { me = await api("/login", "POST", { name: n.value, password: p.value }); await render(); }) }, h("label", { class: "f" }, h("span", {}, "Name"), n), h("label", { class: "f" }, h("span", {}, "Password"), p), h("button", { class: "main" }, "Sign in"))));
   n.focus();
 }
 const ROUTES = [[/^\/$/, overview, "/"], [/^\/runs$/, runsPage, "/runs"], [/^\/runs\/(\d+)$/, runPage, "/runs"], [/^\/projects$/, projectsPage, "/projects"], [/^\/projects\/(new)$/, settingsPage, "/projects"], [/^\/projects\/(\d+)\/settings$/, settingsPage, "/projects"],
@@ -303,7 +303,7 @@ async function render(moved) {
   if (!me) return;
   const mine = ++turn, [path, query] = (location.hash.slice(1) || "/").split("?"), hit = ROUTES.map(r => [r, path.match(r[0])]).find(x => x[1]);
   top_.hidden = false;
-  top_.replaceChildren(h("strong", {}, "PR Warden"), h("nav", {}, [["/", "Overview"], ["/runs", "Reviews"], ["/projects", "Projects"], ["/users", "Users"]].map(([p, t]) => h("a", { href: "#" + p, "aria-current": hit?.[0][2] === p ? "page" : null }, t))), h("button", { onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out"));
+  top_.replaceChildren(h("strong", {}, "ai-review"), h("nav", {}, [["/", "Overview"], ["/runs", "Reviews"], ["/projects", "Projects"], ["/users", "Users"]].map(([p, t]) => h("a", { href: "#" + p, "aria-current": hit?.[0][2] === p ? "page" : null }, t))), h("button", { onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out"));
   let kids;
   try { kids = hit ? await hit[0][1](new URLSearchParams(query), hit[1][1]) : [h("h1", {}, "Page not found")]; } catch (e) { if (!me) return; kids = [h("h1", {}, "This page could not load"), h("p", {}, e.message)]; }
   if (mine !== turn) return; // a newer page is already on its way

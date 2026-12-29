@@ -155,7 +155,7 @@ class Fake:
     def route(self, method: str, path: str, d: dict, headers) -> tuple[int, object]:
         r = self.repo
         head = sh("git", "rev-parse", "refs/pull/1/head", cwd=r["bare"])
-        me = {"login": "warden-bot"}
+        me = {"login": "review-bot"}
         if path == "/v1/querybatch":
             return 200, {"results": [{"vulns": [{"id": "GHSA-test"}]} if q["package"]["name"] == "badpkg" else {} for q in d["queries"]]}
         if path.startswith("/v1/vulns/"):
