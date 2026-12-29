@@ -22,7 +22,21 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 2. `sudo mkdir -p /var/lib/ai-review`
 3. `docker compose build analyzer && docker compose up -d --build`
 4. Put a TLS proxy in front of port 8080, so that Git hosts can reach `https://your-address/hooks/...`.
-5. Sign in as `admin`, choose **Projects, Add project**, and add the webhook it shows you to the repository.
+5. Sign in as `admin` and set the language model under **Settings**.
+6. Choose **Projects, Add project**, then add the webhook it shows you to the repository.
+
+To update, pull and run step 3 again. Existing projects, logins and reviews are kept.
+
+### Everything, groups and projects
+
+![Projects](docs/projects.png)
+
+The dashboard has three levels: all projects, a group, and a project. Each has its own overview with statistics and its own list of reviews. A group holds projects that belong together, such as those of one team. Add one under **Projects**, and choose a project's group under its **Settings, General**. Deleting a group keeps its projects.
+
+| To | Do |
+|---|---|
+| Delete a project | **Delete** in the **Projects** list, or **Settings, General**. Its settings, reviews, wiki and statistics go. The repository is not touched |
+| Clear a project's reviews | **Clear reviews** on its **Reviews** page. Settings, wiki, preferences and model costs stay. The next review of an open pull request may repeat comments that are already there |
 
 ### Settings in the dashboard
 
@@ -32,12 +46,15 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 |---|---|
 | **Settings** | Model provider, key, model and server address. A Claude key saved here takes the place of `ANTHROPIC_API_KEY` |
 | **Settings, Certificates** | Certificates of your own servers. See below |
-| Project, **Access and secrets** | Git host token or GitHub App, webhook secret, Confluence and Jira login. Jira can have its own login |
-| Project, **Confluence and Jira** | Addresses, spaces, and the Jira query |
-| Project, **Review** | Model, effort, guidelines, chat name, and what to post. The monthly budget is at the top of the page |
+| Project, **Code host** | GitHub, Bitbucket Cloud or Bitbucket Data Center, the repository, the address of your own server, and the login for that host |
+| Project, **Webhook** | Address, secret, events, and when the last event arrived |
+| Project, **Confluence** | Address, spaces and login |
+| Project, **Jira** | Address, query and login, separate from Confluence |
+| Project, **Language model** | Model, effort and monthly budget, where they differ from the server's |
+| Project, **Review** | Guidelines, chat name, and what to post |
 | Project, **Prompts** | The text the model gets for reviewing, double-checking, chat and wiki writing. **Try on a pull request** shows the result in the dashboard and posts nothing |
 
-**Test connections** checks the Git host, model, Confluence and Jira with the saved settings. Keys and tokens are stored encrypted with `AI_REVIEW_SECRET_KEY` and are never sent back to the browser. `.env` holds only what the server needs to start.
+**Save and test** on each connection's page tries that connection alone. Keys and tokens are stored encrypted with `AI_REVIEW_SECRET_KEY` and are never sent back to the browser. `.env` holds only what the server needs to start.
 
 ### Servers with a company or self-signed certificate
 
@@ -176,4 +193,4 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 | `analyzer/` | the review container |
 | `tests/fakes.py` | simulated hosts and model |
 
-Tables are created at first start. There are no migrations yet, so a release that changes a table needs one written by hand.
+Tables are created at first start, and `db.init()` adds the columns that came later. There is no migration tool, so a new column needs a line there.

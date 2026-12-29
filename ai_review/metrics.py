@@ -10,13 +10,13 @@ from sqlalchemy import select
 from .db import FindingRow, Project, PullRequest, Run, Usage, now, session
 
 
-def overview(project_id: int | None, days: int) -> dict:
+def overview(projects: list[int] | None, days: int) -> dict:
     since = (now() - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    mine = lambda q, t: q.where(t.project_id == project_id) if project_id else q  # noqa: E731
+    mine = lambda q, t: q.where(t.project_id.in_(projects)) if projects is not None else q  # noqa: E731
     with session() as s:
         runs = s.scalars(mine(select(Run).where(Run.created_at >= since), Run).order_by(Run.created_at)).all()
         found = s.execute(mine(select(FindingRow.tool, FindingRow.rule, FindingRow.category, FindingRow.severity, FindingRow.status, FindingRow.created_at,
-                                      FindingRow.closed_at).where((FindingRow.created_at >= since) | (FindingRow.closed_at >= since)), FindingRow)).all()
+                                      FindingRow.closed_at, FindingRow.project_id).where((FindingRow.created_at >= since) | (FindingRow.closed_at >= since)), FindingRow)).all()
         use = s.scalars(mine(select(Usage).where(Usage.created_at >= since), Usage)).all()
         prs = s.scalars(mine(select(PullRequest).where(PullRequest.closed_at >= since), PullRequest)).all()
         names = dict(s.execute(select(Project.id, Project.name)).all())
@@ -43,6 +43,15 @@ def overview(project_id: int | None, days: int) -> dict:
         if r.metrics.get("memory"):
             memory.append({"run": r.id, "at": r.created_at.isoformat(), "project": names.get(r.project_id, ""),
                            "regions": {x["name"]: x["pct"] for x in r.metrics["memory"]["regions"]}})
+    # Counts only, so that the dashboard can add projects up to groups without averaging averages.
+    parts: dict[int, Counter] = defaultdict(Counter)
+    for r in runs:
+        parts[r.project_id].update(reviews=r.status == "done", passed=r.status == "done" and r.verdict == "pass", failed=r.status == "failed")
+    for f in fresh:
+        parts[f.project_id].update(raised=1, fixed=f.status == "fixed", dismissed=f.status == "dismissed", open_blocking=f.status == "open" and f.severity in ("critical", "high"))
+    for u in use:
+        parts[u.project_id].update(cost=u.cost_usd)
+    keys = ("reviews", "passed", "failed", "raised", "fixed", "dismissed", "open_blocking", "cost")
     proposed = sum(r.metrics.get("ai_proposed", 0) for r in done)
     return {
         "days": dates,
@@ -60,4 +69,5 @@ def overview(project_id: int | None, days: int) -> dict:
         "rules": [{"tool": t, "rule": r, "total": sum(c.values()), "fixed": c["fixed"], "dismissed": c["dismissed"], "open": c["open"]}
                   for (t, r), c in sorted(rules.items(), key=lambda x: -sum(x[1].values()))[:25]],
         "memory": memory[-60:],
+        "projects": [{"id": i, **{k: round(c[k], 4) for k in keys}} for i, c in parts.items()],
     }

@@ -72,9 +72,7 @@ class Atlassian:
 
     def __init__(self, cfg: Knowledge, secrets: dict):
         self.cfg = cfg
-        self.http = self.client(secrets.get("atlassian_email"), secrets.get("atlassian_token"))
-        own = secrets.get("jira_token")
-        self.jira_http = self.client(secrets.get("jira_email"), own) if own else self.http
+        self.http, self.jira_http = (self.client(secrets.get(f"{x}_email"), secrets.get(f"{x}_token")) for x in ("confluence", "jira"))
 
     @staticmethod
     def client(mail: str | None, token: str | None) -> httpx.Client:

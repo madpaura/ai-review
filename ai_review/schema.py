@@ -179,14 +179,29 @@ class ProjectSettings(Strict):
     monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit. Models outside Claude need their prices under Settings.")
 
 
+def split_logins(held: dict) -> dict:
+    """Confluence and Jira used to share one login unless Jira had its own. Now each has its own."""
+    held = dict(held)
+    mail, token = held.pop("atlassian_email", None), held.pop("atlassian_token", None)
+    for service in ("confluence", "jira"):
+        if token and not held.get(f"{service}_token"):
+            held[f"{service}_token"] = token
+            held.pop(f"{service}_email", None)
+            if mail:
+                held[f"{service}_email"] = mail
+    return held
+
+
+# What belongs to one Git host and must not follow the project to another.
+HOST_LOGIN = ("token", "email", "app_id", "app_private_key")
 SECRET_NAMES = {
     "token": "Access token for the Git host",
     "email": "Atlassian account email (only for Bitbucket Cloud API tokens)",
     "app_id": "GitHub App id (instead of a token)",
     "app_private_key": "GitHub App private key (PEM)",
     "webhook_secret": "Webhook secret",
-    "atlassian_email": "Confluence and Jira email (leave empty for a Data Center token)",
-    "atlassian_token": "Confluence and Jira API token",
-    "jira_email": "Jira email, only if Jira has its own login",
-    "jira_token": "Jira API token, only if Jira has its own login",
+    "confluence_email": "Confluence account email",
+    "confluence_token": "Confluence API token",
+    "jira_email": "Jira account email",
+    "jira_token": "Jira API token",
 }

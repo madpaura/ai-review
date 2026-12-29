@@ -40,6 +40,10 @@ def mirror(project_id: int) -> Path:
     return d
 
 
+def mirrors() -> dict[int, Path]:
+    return {int(d.stem): d for d in (settings.data_dir / "repos").glob("*.git") if d.stem.isdigit()}
+
+
 def fetch(project_id: int, host: Provider, pr: PR | None = None, branch: str = "") -> tuple[Path, str, str]:
     """Fetch the base branch and the PR head. Returns (mirror, merge base, head)."""
     d = mirror(project_id)

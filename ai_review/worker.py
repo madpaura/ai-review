@@ -5,7 +5,7 @@ import threading
 
 from sqlalchemy import select
 
-from . import chat, jobs, pipeline
+from . import chat, gitops, jobs, pipeline
 from .config import settings
 from .db import Project, Source, now, session
 from .knowledge import wiki
@@ -56,6 +56,16 @@ def do_wiki(project_id: int, sync: bool = False) -> None:
 HANDLERS = {"review": do_review, "chat": lambda project_id, event: chat.handle(project_id, event), "index": do_index, "sync": do_sync, "wiki": do_wiki}
 
 
+def sweep() -> None:
+    """Remove the local copies of repositories whose project was deleted."""
+    there = gitops.mirrors()  # listed first, so one made for a new project meanwhile is not touched
+    with session() as s:
+        keep = set(s.scalars(select(Project.id)))
+    for pid, path in there.items():
+        if pid not in keep:
+            gitops.remove(path)
+
+
 def schedule() -> None:
     """Queue the wiki updates that are due. The first build is never automatic, since a person should see its cost first."""
     with session() as s:
@@ -70,6 +80,7 @@ def schedule_loop(stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             schedule()
+            sweep()
         except Exception:
             log.exception("the schedule failed")
         stop.wait(600)

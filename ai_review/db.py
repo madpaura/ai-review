@@ -4,7 +4,22 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, create_engine, event
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+    inspect,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from .config import settings
@@ -34,6 +49,15 @@ class LoginSession(Base):
     expires_at: Mapped[datetime]
 
 
+class Group(Base):
+    """Projects that belong together, such as those of one team or product."""
+    __tablename__ = "groups"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    description: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
 class Project(Base):
     __tablename__ = "projects"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -46,6 +70,7 @@ class Project(Base):
     secrets: Mapped[str] = mapped_column(default="")  # encrypted JSON
     created_at: Mapped[datetime] = mapped_column(default=now)
     graph_sha: Mapped[str] = mapped_column(String(40), default="")
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id", ondelete="SET NULL"))
 
 
 class Job(Base):
@@ -244,7 +269,13 @@ SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
 
 def init() -> None:
-    Base.metadata.create_all(engine)
+    with engine.begin() as c:
+        if not _sqlite:  # the server and the worker start together, so one waits for the other
+            c.execute(text("SELECT pg_advisory_xact_lock(7201)"))
+        Base.metadata.create_all(c)
+        # create_all makes new tables but leaves existing ones alone, so a column added later is added here.
+        if "group_id" not in {x["name"] for x in inspect(c).get_columns("projects")}:
+            c.execute(text("ALTER TABLE projects ADD COLUMN group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL"))
 
 
 @contextmanager

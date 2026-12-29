@@ -18,10 +18,10 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import db, metrics, net, prompts
+from . import db, gitops, metrics, net, prompts
 from .chat import event_payload
 from .config import settings
 from .db import (
@@ -30,6 +30,7 @@ from .db import (
     Delivery,
     Edge,
     FindingRow,
+    Group,
     Job,
     Learning,
     LoginSession,
@@ -50,7 +51,7 @@ from .knowledge import sources, wiki
 from .knowledge.graph import Graph
 from .llm import LLM, LLMUnavailable, price, server
 from .providers import PROVIDERS, ProviderError, connect, is_ours
-from .schema import SECRET_NAMES, LlmServer, ProjectSettings, Prompts
+from .schema import HOST_LOGIN, SECRET_NAMES, LlmServer, ProjectSettings, Prompts, split_logins
 from .security import check_password, hash_password, seal, token_hash, unseal, verify_signature
 
 log = logging.getLogger(__name__)
@@ -116,8 +117,6 @@ def handle_hook(slug: str, headers: dict, body: bytes) -> dict:
         ev = PROVIDERS[p.provider].parse(headers, json.loads(body))
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise HTTPException(400, f"cannot read this event: {type(e).__name__}") from None
-    if not ev:
-        return {"status": "ignored"}
     delivery = headers.get("x-github-delivery") or headers.get("x-request-uuid") or headers.get("x-request-id")
     if delivery:
         try:
@@ -125,6 +124,8 @@ def handle_hook(slug: str, headers: dict, body: bytes) -> dict:
                 s.add(Delivery(id=f"{p.id}:{delivery}"[:120]))
         except IntegrityError:
             return {"status": "already handled"}
+    if not ev:
+        return {"status": "ignored"}
     cfg = ProjectSettings.model_validate(p.settings)
     if ev.kind == "closed":
         with session() as s:
@@ -310,7 +311,7 @@ def save_llm(data: LlmIn, u: User = Depends(admin)):
 
 @app.post("/api/llm/test")
 def test_llm(_: User = Depends(admin)):
-    return attempt("AI model", lambda: f"Connected. {LLM(0, ProjectSettings()).probe()} answered.")
+    return attempt("Language model", lambda: f"Connected. {LLM(0, ProjectSettings()).probe()} answered.")
 
 
 # ---- certificates ----------------------------------------------------------------------------
@@ -364,6 +365,74 @@ def show_certificate(data: CertFrom, _: User = Depends(admin)):
     return [{**net.describe(c), "pem": net.to_pem(c)} for c in chain]
 
 
+# ---- groups ----------------------------------------------------------------------------------
+
+class GroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field("", max_length=1000)
+
+
+def one_group(gid: int) -> Group:
+    with session() as s:
+        g = s.get(Group, gid)
+    if not g:
+        raise HTTPException(404, "No such group.")
+    return g
+
+
+def members(project: int | None, group: int | None) -> list[int] | None:
+    """The projects a page covers. None means all, and group 0 the projects without one."""
+    if project:
+        return [project]
+    if group is None:
+        return None
+    with session() as s:
+        return list(s.scalars(select(Project.id).where(Project.group_id == group if group else Project.group_id.is_(None))))
+
+
+@app.get("/api/groups")
+def groups(_: User = Depends(user)):
+    with session() as s:
+        return [{"id": g.id, "name": g.name, "description": g.description} for g in s.scalars(select(Group).order_by(Group.name))]
+
+
+@app.post("/api/groups")
+def add_group(data: GroupIn, u: User = Depends(admin)):
+    try:
+        with session() as s:
+            s.add(g := Group(name=data.name.strip(), description=data.description))
+            s.flush()
+            gid = g.id
+    except IntegrityError:
+        raise HTTPException(409, "A group with this name exists.") from None
+    audit(u, "created group", data.name)
+    return {"id": gid}
+
+
+@app.put("/api/groups/{gid}")
+def save_group(gid: int, data: GroupIn, u: User = Depends(admin)):
+    one_group(gid)
+    try:
+        with session() as s:
+            g = s.get(Group, gid)
+            g.name, g.description = data.name.strip(), data.description
+    except IntegrityError:
+        raise HTTPException(409, "A group with this name exists.") from None
+    audit(u, "changed group", data.name)
+    return {}
+
+
+@app.delete("/api/groups/{gid}")
+def drop_group(gid: int, u: User = Depends(admin)):
+    """Only the group goes. Its projects stay, without a group."""
+    g = one_group(gid)
+    with session() as s:
+        s.execute(update(Project).where(Project.group_id == gid).values(group_id=None))
+        s.execute(delete(Group).where(Group.id == gid))
+    audit(u, "deleted group", g.name)
+    return {}
+
+
 # ---- projects --------------------------------------------------------------------------------
 
 class ProjectIn(BaseModel):
@@ -372,7 +441,19 @@ class ProjectIn(BaseModel):
     repo: str = Field(pattern=r"^[~\w.-]+/[\w.-]+$", max_length=200)
     enabled: bool = True
     settings: dict = {}
-    secrets: dict[str, str | None] = {}  # only the ones being changed; null removes one
+    secrets: dict[str, str | None] = {}
+    group_id: int | None = None
+
+
+class ProjectPatch(BaseModel):
+    """Only what one settings page changes. The rest stays as it is."""
+    name: str | None = Field(None, min_length=1, max_length=120)
+    provider: str | None = Field(None, pattern="^(github|bitbucket_cloud|bitbucket_dc)$")
+    repo: str | None = Field(None, pattern=r"^[~\w.-]+/[\w.-]+$", max_length=200)
+    enabled: bool | None = None
+    settings: dict = {}  # a section may hold only some of its fields
+    secrets: dict[str, str | None] = {}  # null removes one
+    group_id: int | None = None  # null takes it out of its group, if sent
 
 
 def check_settings(raw: dict, provider: str) -> dict:
@@ -384,7 +465,7 @@ def check_settings(raw: dict, provider: str) -> dict:
         if url and not re.match(r"https?://[^/\s]+", url):
             raise HTTPException(422, f"{url} is not a web address")
     if provider == "bitbucket_dc" and not cfg.api_url:
-        raise HTTPException(422, "Bitbucket Data Center needs its address in api_url")
+        raise HTTPException(422, "Bitbucket Data Center needs its server address.")
     return cfg.model_dump()
 
 
@@ -397,8 +478,10 @@ def one(pid: int) -> Project:
 
 
 def view(p: Project) -> dict:
-    held = unseal(p.secrets)
-    return {"id": p.id, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
+    held = split_logins(unseal(p.secrets))
+    with session() as s:  # each delivery id starts with the project's id
+        event = s.scalar(select(func.max(Delivery.created_at)).where(Delivery.id.startswith(f"{p.id}:"), Delivery.created_at >= p.created_at))
+    return {"id": p.id, "group_id": p.group_id, "last_event": event, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
             "settings": ProjectSettings.model_validate(p.settings).model_dump(), "secrets": {k: bool(held.get(k)) for k in SECRET_NAMES}, "indexed": p.graph_sha[:10]}
 
 
@@ -412,13 +495,15 @@ def projects(_: User = Depends(user)):
     with session() as s:
         rows = s.scalars(select(Project).order_by(Project.name)).all()
         last = {r.project_id: r for r in s.scalars(select(Run).where(Run.id.in_(select(func.max(Run.id)).where(Run.status != "trial").group_by(Run.project_id))))}
-    return [{"id": p.id, "name": p.name, "slug": p.slug, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "indexed": bool(p.graph_sha),
+    return [{"id": p.id, "name": p.name, "slug": p.slug, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "group_id": p.group_id, "indexed": bool(p.graph_sha),
              "last": {"id": r.id, "status": r.status, "verdict": r.verdict, "at": r.created_at} if (r := last.get(p.id)) else None} for p in rows]
 
 
 @app.post("/api/projects")
 def create_project(data: ProjectIn, u: User = Depends(admin)):
     cfg = check_settings(data.settings, data.provider)
+    if data.group_id:
+        one_group(data.group_id)
     base = re.sub(r"[^a-z0-9]+", "-", data.name.lower()).strip("-")[:40] or "project"
     held = {k: v for k, v in data.secrets.items() if k in SECRET_NAMES and v}
     held.setdefault("webhook_secret", pysecrets.token_urlsafe(32))
@@ -426,7 +511,7 @@ def create_project(data: ProjectIn, u: User = Depends(admin)):
         slug = base
         while s.scalar(select(Project.id).where(Project.slug == slug)):
             slug = f"{base}-{pysecrets.token_hex(3)}"
-        p = Project(slug=slug, name=data.name, provider=data.provider, repo=data.repo, enabled=data.enabled, settings=cfg, secrets=seal(held))
+        p = Project(slug=slug, name=data.name, provider=data.provider, repo=data.repo, enabled=data.enabled, settings=cfg, secrets=seal(held), group_id=data.group_id)
         s.add(p)
         s.flush()
     audit(u, "created project", p.name)
@@ -440,44 +525,88 @@ def get_project(pid: int, _: User = Depends(admin)):
     return view(one(pid))
 
 
-@app.put("/api/projects/{pid}")
-def save_project(pid: int, data: ProjectIn, u: User = Depends(admin)):
+@app.patch("/api/projects/{pid}")
+def save_project(pid: int, data: ProjectPatch, u: User = Depends(admin)):
     p = one(pid)
-    cfg = check_settings(data.settings, data.provider)
-    held = unseal(p.secrets)
-    for k, v in data.secrets.items():
+    held, new = split_logins(unseal(p.secrets)), dict(data.secrets)
+    raw = ProjectSettings.model_validate(p.settings).model_dump()
+    provider = data.provider or p.provider
+    if provider != p.provider:  # another host's login and address must not go to the new one
+        new = {**dict.fromkeys(HOST_LOGIN), **new}
+        raw["api_url"] = ""
+    for k, v in data.settings.items():
+        raw[k] = {**raw[k], **v} if isinstance(v, dict) and isinstance(raw.get(k), dict) else v
+    cfg = check_settings(raw, provider)
+    for k, v in new.items():
         if k in SECRET_NAMES:
             held.pop(k, None) if v is None else held.__setitem__(k, v)
+    if not held.get("webhook_secret"):
+        raise HTTPException(422, "The webhook needs a secret.")
+    if data.group_id:
+        one_group(data.group_id)
     with session() as s:
         p = s.get(Project, pid)
-        p.name, p.provider, p.repo, p.enabled, p.settings, p.secrets = data.name, data.provider, data.repo, data.enabled, cfg, seal(held)
+        p.name, p.provider, p.repo = data.name or p.name, provider, data.repo or p.repo
+        p.enabled = p.enabled if data.enabled is None else data.enabled
+        if "group_id" in data.model_fields_set:
+            p.group_id = data.group_id
+        p.settings, p.secrets = cfg, seal(held)
     audit(u, "changed settings", p.name + (f" (secrets: {', '.join(sorted(data.secrets))})" if data.secrets else ""))
     return view(p)
+
+
+@app.post("/api/projects/{pid}/webhook-secret")
+def renew_webhook_secret(pid: int, u: User = Depends(admin)):
+    p = one(pid)
+    secret = pysecrets.token_urlsafe(32)
+    with session() as s:
+        s.get(Project, pid).secrets = seal({**split_logins(unseal(p.secrets)), "webhook_secret": secret})
+    audit(u, "made a new webhook secret", p.name)
+    return {"webhook_secret": secret}  # shown this one time
 
 
 @app.delete("/api/projects/{pid}")
 def drop_project(pid: int, u: User = Depends(admin)):
     p = one(pid)
     with session() as s:
-        for t in (Edge, Node, FindingRow, db.Usage, Learning, Source, WikiPage, Run, PullRequest, Job):
+        for t in (Job, Edge, Node, FindingRow, db.Usage, Learning, Source, WikiPage, Run, PullRequest):
             s.execute(delete(t).where(t.project_id == pid))
+        s.execute(delete(Delivery).where(Delivery.id.startswith(f"{pid}:")))
         s.execute(delete(Project).where(Project.id == pid))
+    gitops.remove(gitops.settings.data_dir / "repos" / f"{pid}.git")  # where the worker runs elsewhere, it does this itself
     audit(u, "deleted project", p.name)
     return {}
 
 
-@app.post("/api/projects/{pid}/test")
-def test_project(pid: int, _: User = Depends(admin)):
-    """Try every connection this project uses, with the saved settings."""
+@app.delete("/api/projects/{pid}/reviews")
+def clear_reviews(pid: int, u: User = Depends(admin)):
+    """Forget the reviews. Open pull requests stay known, so the next review updates its summary comment and a pause stays on."""
     p = one(pid)
-    cfg, held = ProjectSettings.model_validate(p.settings), unseal(p.secrets)
+    with session() as s:
+        if s.scalar(select(Job.id).where(Job.project_id == pid, Job.kind == "review", Job.status == "running").limit(1)):
+            raise HTTPException(409, "A review is running. Try again when it is done.")
+        s.execute(delete(FindingRow).where(FindingRow.project_id == pid))
+        n = s.execute(delete(Run).where(Run.project_id == pid)).rowcount
+        s.execute(delete(PullRequest).where(PullRequest.project_id == pid, PullRequest.state != "open"))
+        s.execute(delete(Job).where(Job.project_id == pid, Job.kind == "review", Job.status.in_(("done", "failed"))))
+    audit(u, "cleared reviews", f"{p.name} ({n})")
+    return {"removed": n}
+
+
+@app.post("/api/projects/{pid}/test")
+def test_project(pid: int, only: str = "", _: User = Depends(admin)):
+    """Try the connections this project uses, or one of them, with the saved settings."""
+    p = one(pid)
+    cfg, held = ProjectSettings.model_validate(p.settings), split_logins(unseal(p.secrets))
     docs = sources.Atlassian(cfg.knowledge, held)
-    steps = {"Git host": lambda: f"Connected. The default branch is {default_branch(connect(p.provider, p.repo, held, cfg.api_url))}.",
-             "AI model": (lambda: f"Connected. {LLM(pid, cfg).probe()} answered.") if cfg.review.ai else None,
-             "Confluence": docs.check_confluence if cfg.knowledge.confluence_url else None,
-             "Jira": docs.check_jira if cfg.knowledge.jira_url else None}
+    steps = {"code": ("Code host", lambda: f"Connected. The default branch is {default_branch(connect(p.provider, p.repo, held, cfg.api_url))}."),
+             "model": ("Language model", (lambda: f"Connected. {LLM(pid, cfg).probe()} answered.") if cfg.review.ai else None),
+             "confluence": ("Confluence", docs.check_confluence if cfg.knowledge.confluence_url else None),
+             "jira": ("Jira", docs.check_jira if cfg.knowledge.jira_url else None)}
+    if only and only not in steps:
+        raise HTTPException(404)
     with ThreadPoolExecutor(4) as pool:
-        return list(pool.map(lambda kv: attempt(*kv), steps.items()))
+        return list(pool.map(lambda x: attempt(*x), [steps[only]] if only else steps.values()))
 
 
 def attempt(name: str, step) -> dict:
@@ -518,14 +647,15 @@ def start(pid: int, request: Request, _: User = Depends(admin)):
 # ---- runs ------------------------------------------------------------------------------------
 
 @app.get("/api/runs")
-def runs(project: int | None = None, _: User = Depends(user)):
+def runs(project: int | None = None, group: int | None = None, _: User = Depends(user)):
+    ids = members(project, group)
+    mine = lambda q, t: q if ids is None else q.where(t.project_id.in_(ids))  # noqa: E731
     with session() as s:
-        q = select(Run, PullRequest, Project.name).join(PullRequest, PullRequest.id == Run.pr_id).join(Project, Project.id == Run.project_id).order_by(Run.id.desc()).limit(100)
-        rows = s.execute(q.where(Run.project_id == project) if project else q).all()
-        waiting = s.scalar(select(func.count(Job.id)).where(Job.status == "queued"))
-        failed = s.scalars(select(Job).where(Job.status == "failed").order_by(Job.id.desc()).limit(5)).all()
-    return {"waiting": waiting, "failed": [{"kind": j.kind, "error": j.error, "at": j.created_at} for j in failed],
-            "runs": [{"id": r.id, "project": name, "number": pr.number, "title": pr.title, "author": pr.author, "status": r.status, "verdict": r.verdict,
+        rows = s.execute(mine(select(Run, PullRequest, Project.name).join(PullRequest, PullRequest.id == Run.pr_id).join(Project, Project.id == Run.project_id), Run).order_by(Run.id.desc()).limit(100)).all()
+        waiting = s.scalar(mine(select(func.count(Job.id)).where(Job.status == "queued"), Job))
+        failed = s.execute(mine(select(Job, Project.name).join(Project, Project.id == Job.project_id).where(Job.status == "failed"), Job).order_by(Job.id.desc()).limit(5)).all()
+    return {"waiting": waiting, "failed": [{"kind": j.kind, "project": name, "error": j.error, "at": j.created_at} for j, name in failed],
+            "runs": [{"id": r.id, "project": name, "project_id": r.project_id, "number": pr.number, "title": pr.title, "author": pr.author, "status": r.status, "verdict": r.verdict,
                       "at": r.created_at, "trial": bool(r.summary.get("trial")), "seconds": r.metrics.get("seconds"), "open": r.metrics.get("open")} for r, pr, name in rows]}
 
 
@@ -561,8 +691,8 @@ def patch_finding(fid: int, data: FindingPatch, u: User = Depends(admin)):
 
 
 @app.get("/api/metrics")
-def get_metrics(project: int | None = None, days: int = 30, _: User = Depends(user)):
-    return metrics.overview(project, min(max(days, 7), 365))
+def get_metrics(project: int | None = None, group: int | None = None, days: int = 30, _: User = Depends(user)):
+    return metrics.overview(members(project, group), min(max(days, 7), 365))
 
 
 # ---- knowledge -------------------------------------------------------------------------------

@@ -36,7 +36,8 @@ def drain() -> None:
 
 with TestClient(api.app, headers={"X-AI-Review": "1"}) as c:
     c.post("/api/login", json={"name": "admin", "password": "demo-password"})
-    p = c.post("/api/projects", json={"name": "Motor firmware (demo)", "provider": "github", "repo": "acme/firmware", "secrets": {"token": "t", "webhook_secret": "s"}, "settings": {
+    team = c.post("/api/groups", json={"name": "Demo group"}).json()["id"]
+    p = c.post("/api/projects", json={"name": "Motor firmware (demo)", "group_id": team, "provider": "github", "repo": "acme/firmware", "secrets": {"token": "t", "webhook_secret": "s"}, "settings": {
         "api_url": fake.url + "/api/v3", "knowledge": {"jira_url": fake.url},
         "build": {"test_command": "make test", "leak_commands": ["./build/test_parser"]},
         "embedded": {"enabled": True, "build_command": "make all", "elf": "build/firmware.elf", "max_growth_bytes": 256}}}).json()

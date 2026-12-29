@@ -31,7 +31,7 @@ def test_model_connection(world):
     assert c.get("/api/llm").json()["keys"]["anthropic"] == "environment"
     assert put("sk-mine").status_code == 200
     assert "sk-mine" not in c.get("/api/llm").text and c.get("/api/llm").json()["keys"]["anthropic"] == "saved"
-    assert c.post("/api/llm/test").json() == {"name": "AI model", "ok": True, "message": "Connected. claude-opus-5-6 answered."}
+    assert c.post("/api/llm/test").json() == {"name": "Language model", "ok": True, "message": "Connected. claude-opus-5-6 answered."}
     sent = fake.auth["/v1/messages"]
     assert sent["Authorization"] == "Bearer sk-mine" and "fallback" in sent["anthropic-beta"]
 
@@ -54,7 +54,7 @@ def test_connections_and_sync(world):
     c.put("/api/llm", json={"settings": {"base_url": fake.url}, "key": "k"})
     know = {"confluence_url": fake.url + "/wiki", "confluence_spaces": ["DES"], "jira_url": fake.url, "jira_jql": "project = FW"}
     body = {"name": "Docs", "provider": "github", "repo": "acme/firmware", "settings": {"api_url": fake.url + "/api/v3", "knowledge": know},
-            "secrets": {"token": "t", "atlassian_email": "a@example.com", "atlassian_token": "conf", "jira_token": "own"}}
+            "secrets": {"token": "t", "confluence_email": "a@example.com", "confluence_token": "conf", "jira_token": "own"}}
     p = c.post("/api/projects", json=body).json()
     got = {x["name"]: x for x in c.post(f"/api/projects/{p['id']}/test").json()}
     assert all(x["ok"] for x in got.values()), got
@@ -73,12 +73,11 @@ def test_connections_and_sync(world):
     wiki = c.get(f"/api/projects/{p['id']}/wiki").json()
     assert {(s["kind"], s["title"], s["status"]) for s in wiki["sources"]} == {("confluence", "Timing budget", "compiled"), ("jira", "FW-9 Limit names", "compiled")}
 
-    # removing Jira's own login goes back to the shared one, and a wrong space is reported
-    body["settings"]["knowledge"] = {**know, "confluence_spaces": ["NOPE"]}
-    c.put(f"/api/projects/{p['id']}", json={**body, "secrets": {"jira_token": None}})
+    # removing Jira's login leaves Confluence's alone, and a wrong space is reported
+    c.patch(f"/api/projects/{p['id']}", json={"settings": {"knowledge": {"confluence_spaces": ["NOPE"]}}, "secrets": {"jira_token": None}})
     got = {x["name"]: x for x in c.post(f"/api/projects/{p['id']}/test").json()}
     assert not got["Confluence"]["ok"] and "404" in got["Confluence"]["message"]
-    assert fake.auth["/rest/api/2/myself"]["Authorization"].startswith("Basic ")
+    assert fake.auth["/rest/api/2/myself"]["Authorization"] is None
 
 
 def test_prompts():
@@ -95,7 +94,7 @@ def test_openai_formats(world, provider, model):
     c.put("/api/llm", json={"settings": {}, "key": "sk-claude"})
     assert put(price_input=1, price_output=10).status_code == 200
     assert c.get("/api/llm").json()["keys"] == {"anthropic": "saved", "openai": "", "compatible": ""}
-    assert c.post("/api/llm/test").json() == {"name": "AI model", "ok": True, "message": f"Connected. {model} answered."}
+    assert c.post("/api/llm/test").json() == {"name": "Language model", "ok": True, "message": f"Connected. {model} answered."}
     path = "/v1/responses" if provider == "openai" else "/v1/chat/completions"
     assert fake.auth[path]["Authorization"] is None  # Claude's key stays with Claude
     put("sk-other", price_input=1, price_output=10)
