@@ -48,6 +48,14 @@ def month_spend(project_id: int) -> float:
         return s.scalar(select(func.coalesce(func.sum(Usage.cost_usd), 0.0)).where(Usage.project_id == project_id, Usage.created_at >= start)) or 0.0
 
 
+def price(model: str, cfg: LlmServer) -> tuple[float, float]:
+    """USD per million input and output tokens. Zero means not known."""
+    if cfg.provider != "anthropic":
+        return cfg.price_input, cfg.price_output
+    p = PRICES.get(model) or PRICES["claude-opus-5-6"]
+    return p[0], p[2]
+
+
 def server() -> tuple[LlmServer, str]:
     """The connection saved in the dashboard, with the key for its provider. Claude can also take its key from the environment."""
     with session() as s:

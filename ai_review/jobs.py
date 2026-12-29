@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import exists, select, update
 from sqlalchemy.orm import aliased
@@ -29,6 +29,23 @@ def enqueue(project_id: int, kind: str, key: str = "", payload: dict | None = No
         s.add(j)
         s.flush()
         return j.id
+
+
+def last(project_id: int, *kinds: str, status: str = "") -> Job | None:
+    with session() as s:
+        q = select(Job).where(Job.project_id == project_id, Job.kind.in_(kinds)).order_by(Job.id.desc()).limit(1)
+        return s.scalar(q.where(Job.status == status) if status else q)
+
+
+EVERY = {"weekly": timedelta(days=7), "monthly": timedelta(days=30)}
+
+
+def next_wiki_update(project_id: int, every: str) -> datetime | None:
+    """When the schedule updates the wiki next. None if it is off, not built yet, or at work."""
+    job = last(project_id, "wiki")
+    if every not in EVERY or not job or job.status in ("queued", "running") or not last(project_id, "wiki", status="done"):
+        return None
+    return job.created_at + EVERY[every]
 
 
 def claim() -> Job | None:

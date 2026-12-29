@@ -110,7 +110,13 @@ The containers have no network, so dependencies must be in the image or the repo
 
 ## Wiki and graph
 
-The **wiki** is written by the model from uploads (PDF, Word, HTML, Markdown, text), Confluence spaces and Jira queries. New documents are merged into topic pages with sources and checkable rules. Pages you edit are kept as you left them. The sync runs when you press the button, or from a scheduler that calls `POST /api/projects/<id>/sync`.
+The **wiki** is written by the model from uploads (PDF, Word, HTML, Markdown, text), Confluence spaces and a Jira query. It holds no source code: the code graph covers that. Reviews read the wiki and never change it.
+
+1. On the project's **Wiki** page, add files or press **Read Confluence and Jira**. This uses no model.
+2. The page shows how many documents wait and an estimate of the cost. Press **Build wiki**. This happens once per project.
+3. After that, the wiki reads Confluence and Jira again every week and takes in only documents that are new or changed. Set **Update the wiki** to monthly or off in the project's settings, or press **Update wiki** at any time.
+
+Documents are merged into topic pages with sources and checkable rules. Pages you edit are kept as you left them. If the key or the monthly budget runs out, the remaining documents wait. A document that is deleted in Confluence or Jira stays in the wiki until you edit its pages.
 
 In a review, **every rule** in the wiki is held against the change. If the rules are too long for one request (about 40,000 characters), the model first goes through all of them in parts and keeps the ones that could apply, which costs extra calls. Pages are chosen by word search, with more weight for pages that name a changed symbol and some for its callers and callees. A finding that rests on a rule, page or ticket links to it, and the second pass checks the finding against what the source says. The report shows the pages used and each rule the change touches.
 

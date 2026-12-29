@@ -3,14 +3,17 @@ import hmac
 import json
 import os
 import re
+from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 
-from ai_review import extras, gitops, jobs, pipeline, render, review, sandbox, security
-from ai_review.db import Job, Project, Source, WikiPage, session
+from ai_review import extras, gitops, jobs, pipeline, render, review, sandbox, security, worker
+from ai_review.db import Job, Project, Source, WikiPage, now, session
 from ai_review.knowledge import graph, sources, wiki
 from ai_review.knowledge.cite import Library
 from ai_review.knowledge.parse import parse
+from ai_review.llm import LLMUnavailable
 from ai_review.providers import BitbucketCloud, BitbucketDC, GitHub
 from ai_review.schema import ProjectSettings
 
@@ -163,8 +166,83 @@ def test_wiki_search_links_symbols_to_pages(project):
     assert [p.slug for p in wiki.search(project, "zzz", {"pid_step"})] == ["a"]
 
 
+class Writer:
+    """Stands in for the model: returns the pages it is told to and keeps what it was shown."""
+    def __init__(self, *answers):
+        self.answers, self.seen, self.cfg = list(answers), [], ProjectSettings()
+
+    def run(self, purpose, system, prompt, schema, effort):
+        self.seen.append(prompt)
+        a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return wiki.Pages(pages=[wiki.Page(slug=s, title=s, body=b, rules=[]) for s, b in a])
+
+
+def test_a_page_is_read_before_it_is_replaced(project):
+    for n in range(8):
+        wiki.save(project, wiki.Page(slug=f"p{n}", title="Clock", body="clock tree " * (n + 1), rules=[]), None)
+    wiki.save(project, wiki.Page(slug="odd", title="Odd", body="keep me", rules=[]), None)
+    sid, _ = wiki.add_source(project, sources.Doc("upload", "a.md", "Clock", "clock tree settings"))
+    m = Writer([("odd", "replaced blindly")], [("odd", "keep me and more")])
+    wiki.compile_source(m, sid)
+    assert "keep me" not in m.seen[0] and "keep me" in m.seen[1]
+    assert {p.slug: p.body for p in wiki.all_pages(project).values()}["odd"] == "keep me and more"
+
+
+def test_wiki_update_reads_only_what_changed_and_waits_without_a_model(project, monkeypatch):
+    doc = lambda n, text: wiki.add_source(project, sources.Doc("upload", n, n, text))  # noqa: E731
+    first = Writer([("a", "one")], LLMUnavailable("the monthly budget is used up"))
+    monkeypatch.setattr(worker, "LLM", lambda *_: first)
+    monkeypatch.setattr(worker.pipeline, "open_project", lambda _: (None, ProjectSettings(), {}, None))
+    doc("a", "alpha"), doc("b", "beta")
+    with pytest.raises(LLMUnavailable):
+        worker.do_wiki(project)
+    assert len(wiki.waiting(project)) == 1 and [p.slug for p in wiki.all_pages(project).values()] == ["a"]  # b is not dumped in as it is
+
+    second = Writer([("b", "two")])
+    monkeypatch.setattr(worker, "LLM", lambda *_: second)
+    worker.do_wiki(project)
+    assert len(second.seen) == 1 and not wiki.waiting(project)
+    third = Writer([("a", "one, now three")])
+    monkeypatch.setattr(worker, "LLM", lambda *_: third)
+    doc("a", "alpha changed"), doc("b", "beta")
+    worker.do_wiki(project)
+    assert len(third.seen) == 1 and "new version of a document" in third.seen[0] and 'slug="a" from-this-document=yes' in third.seen[0]
+
+
+def test_wiki_schedule(project):
+    def jobs_now():
+        with session() as s:
+            return [(j.status, j.payload) for j in s.scalars(select(Job).where(Job.project_id == project, Job.kind == "wiki").order_by(Job.id))]
+
+    def age(days, status="done"):
+        with session() as s:
+            j = s.scalars(select(Job).where(Job.project_id == project, Job.kind == "wiki").order_by(Job.id.desc())).first()
+            j.status, j.created_at = status, now() - timedelta(days=days)
+    worker.schedule()
+    assert jobs_now() == []  # the first build is a person's choice
+    jobs.enqueue(project, "wiki", "wiki")
+    age(6)
+    worker.schedule()
+    assert len(jobs_now()) == 1
+    age(8)
+    worker.schedule(), worker.schedule()
+    assert jobs_now()[1:] == [("queued", {"sync": True})]
+    age(8)
+    with session() as s:
+        s.get(Project, project).settings = {"knowledge": {"update": "monthly"}}
+    worker.schedule()
+    assert len(jobs_now()) == 2
+    age(31)
+    with session() as s:
+        s.get(Project, project).settings = {"knowledge": {"update": "off"}}
+    worker.schedule()
+    assert len(jobs_now()) == 2
+
+
 def test_neighbours_in_the_graph_pull_in_pages(project):
-    for slug, body in (("direct", "`pid_step` budget"), ("next-door", "`control_loop` period"), ("code-map", "`pid_step` `control_loop`"), ("far", "`uart_send`")):
+    for slug, body in (("direct", "`pid_step` budget"), ("next-door", "`control_loop` period"), ("far", "`uart_send`")):
         wiki.save(project, wiki.Page(slug=slug, title="T", body=body, rules=[]), None)
     assert [p.slug for p in wiki.search(project, "zzz", {"pid_step"}, near={"control_loop"})] == ["direct", "next-door"]
 

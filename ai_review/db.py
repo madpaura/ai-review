@@ -52,7 +52,7 @@ class Job(Base):
     __tablename__ = "jobs"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
-    kind: Mapped[str] = mapped_column(String(20))  # review | chat | index | ingest | sync
+    kind: Mapped[str] = mapped_column(String(20))  # review | chat | index | sync | wiki
     key: Mapped[str] = mapped_column(String(200), default="", index=True)
     payload: Mapped[dict] = mapped_column(default=dict)
     status: Mapped[str] = mapped_column(String(12), default="queued", index=True)

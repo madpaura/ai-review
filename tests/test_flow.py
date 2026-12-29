@@ -63,8 +63,13 @@ def test_github_review_chat_and_second_push(world):
     up = c.post(f"/api/projects/{p['id']}/documents", files={"file": ("parser-design.md", b"# Parser\nNames are at most 15 characters.")})
     assert up.json()["new"]
     drain()
+    state = c.get(f"/api/projects/{p['id']}/wiki").json()
+    assert not state["pages"] and not fake.prompts and state["build"]["waiting"] == 1 and 0 < state["build"]["cost"] < 1  # nothing is spent before the build
+    assert c.post(f"/api/projects/{p['id']}/build-wiki").status_code == 200
+    drain()
+    assert c.post(f"/api/projects/{p['id']}/build-wiki").status_code == 422
     wiki = c.get(f"/api/projects/{p['id']}/wiki").json()
-    assert {x["slug"] for x in wiki["pages"]} == {"frame-parser", "code-map"} and wiki["sources"][0]["status"] == "compiled"
+    assert {x["slug"] for x in wiki["pages"]} == {"frame-parser"} and wiki["build"]["next"] and wiki["sources"][0]["status"] == "compiled"
 
     # -- signature, then the event, then the same delivery again
     assert hook(c, p, {"X-GitHub-Event": "pull_request"}, GH_PR, b"wrong").status_code == 401
@@ -132,6 +137,7 @@ def test_github_review_chat_and_second_push(world):
     sh("git", "push", "-q", str(repo["bare"]), "HEAD:FW-7-filter", cwd=repo["src"])
     publish(repo["bare"], sh("git", "rev-parse", "HEAD", cwd=repo["src"]))
     before = len([1 for k, _ in fake.calls if k == "inline"])
+    written = [w["at"] for w in c.get(f"/api/projects/{p['id']}/wiki").json()["pages"]]
     hook(c, p, {"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "d2"}, {**GH_PR, "action": "synchronize"}); drain()
     with session() as s:
         states = {(f.tool, f.path): f.status for f in s.scalars(select(FindingRow).where(FindingRow.pr_id == run.pr_id))}
@@ -141,6 +147,11 @@ def test_github_review_chat_and_second_push(world):
     assert sum("Fixed in" in r for r in replies()) >= 2
     assert len([1 for k, _ in fake.calls if k == "inline"]) == before, "a known finding was posted twice"
     assert sum(k == "summary" for k, _ in fake.calls) == 1 and any(k == "edit" for k, _ in fake.calls)
+
+    # -- the merge updates the code graph and leaves the model and the wiki alone
+    asked = len(fake.prompts)
+    hook(c, p, {"X-GitHub-Event": "pull_request"}, {"action": "closed", "pull_request": {**GH_PR["pull_request"], "merged": True}}); drain()
+    assert len(fake.prompts) == asked and [w["at"] for w in c.get(f"/api/projects/{p['id']}/wiki").json()["pages"]] == written
 
     m = c.get("/api/metrics").json()
     assert m["kpi"]["reviews"] == 2 and m["kpi"]["accepted"] == 100 and m["memory"]

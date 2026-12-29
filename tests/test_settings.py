@@ -65,6 +65,11 @@ def test_connections_and_sync(world):
     c.post(f"/api/projects/{p['id']}/sync")
     while jobs.run_one(worker.HANDLERS):
         pass
+    state = c.get(f"/api/projects/{p['id']}/wiki").json()["build"]
+    assert state["waiting"] == 2 and state["remote"] and not state["built_at"]
+    c.post(f"/api/projects/{p['id']}/build-wiki")
+    while jobs.run_one(worker.HANDLERS):
+        pass
     wiki = c.get(f"/api/projects/{p['id']}/wiki").json()
     assert {(s["kind"], s["title"], s["status"]) for s in wiki["sources"]} == {("confluence", "Timing budget", "compiled"), ("jira", "FW-9 Limit names", "compiled")}
 
