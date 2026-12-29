@@ -85,6 +85,9 @@ def test_github_review_chat_and_second_push(world):
     rules = {(f.tool, f.rule) for f in rows}
     tools_on = {(f.path, f.rule) for f in rows}
     assert ("tcm-fitment", "dma-buffer-in-dtcm") in rules and ("tcm-fitment", "stack-overflow-risk") in rules and ("tcm-fitment", "region-growth") in rules
+    race = next(f for f in rows if f.tool == "data-races")
+    assert race.rule == "lost-update" and race.path == "src/main.c" and "g_pending" in race.message and "__set_PRIMASK(saved);" in race.fix
+    assert {t["name"]: t["status"] for t in run.tools}["dma-safety"] == "ok"
     assert ("valgrind", "Leak_DefinitelyLost") in rules
     assert any(path == "src/parser.c" and "leak" in r.lower() for path, r in tools_on)
     assert any(f.path == "tools/upload.py" and f.category == "security" for f in rows)

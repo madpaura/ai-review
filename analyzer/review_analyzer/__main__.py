@@ -28,7 +28,7 @@ def main() -> None:
                 t = time.time()
                 try:
                     note = tool(ctx) or ""
-                    status = "failed" if note.startswith("error") else "skipped" if note else "ok"
+                    status = "failed" if note.startswith("error") else "skipped" if note and not note.startswith("ok") else "ok"
                 except Exception:  # one broken tool must not lose the others' results
                     note, status = traceback.format_exc()[-1500:], "failed"
                 ctx.tools.append({"name": tool.__name__.replace("_", "-"), "status": status, "detail": note, "seconds": round(time.time() - t, 1)})

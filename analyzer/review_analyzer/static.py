@@ -8,6 +8,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .common import Ctx, Finding, format_findings, loads, run
+from .dma import dma_safety
+from .races import data_races
 
 C_EXT = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp")
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".css")
@@ -295,4 +297,6 @@ CHECKS = {
     "style": [clang_format],
     "static": [cppcheck, clang_tidy, complexity],
     "security": [bandit, semgrep, secrets],
+    "races": [data_races],
+    "dma": [dma_safety],
 }

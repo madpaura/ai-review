@@ -158,7 +158,7 @@ class Reviewer:
         changed = {d.path: d.ranges for d in self.diffs if d.added}
         c = self.cfg
         (self.work / "in" / "config.json").write_text(json.dumps({
-            "changed": changed, "checks": c.checks.model_dump(), "build": c.build.model_dump(), "embedded": c.embedded.model_dump(),
+            "changed": changed, "checks": c.checks.model_dump(), "build": c.build.model_dump(), "embedded": c.embedded.model_dump(), "firmware": c.firmware.model_dump(),
             "custom": [x.model_dump() for x in c.custom]}))
         phases = ["static"]
         if c.build.command or c.build.test_command or c.build.leak_commands or c.embedded.enabled or c.custom:
