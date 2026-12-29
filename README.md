@@ -119,7 +119,24 @@ Use a separate bot account, so comments do not appear under a person's name. To 
 
 ## Chat
 
-Reply in a finding's thread, or write `@ai-review` and a question. Commands: `review`, `dismiss <reason>`, `ignore rule <reason>`, `remember <preference>`, `pause`, `resume`, `help`. Only repository members can use it. On Bitbucket the events do not say who is a member, so in public repositories list people under **Maintainers**.
+Reply in a finding's thread, or write `@ai-review` and a question anywhere in the pull request. `@help` lists every command:
+
+| Command | What it does |
+|---|---|
+| `agree`, or a reply such as "good catch" | Keeps the comment as knowledge for later reviews |
+| `dismiss <reason>` | Closes the finding and remembers the reason |
+| `ignore rule <reason>` | Stops that rule for this project |
+| `@ai-review review` | Reviews the latest commit now |
+| `@ai-review remember <preference>` | Teaches a preference |
+| `@ai-review pause`, `@ai-review resume` | Turns automatic reviews of this pull request off and on |
+
+A like on a comment counts as agreement too. Hosts send no event for likes, so they are read at the next review and when the pull request closes. This works on GitHub and Bitbucket Data Center. Bitbucket Cloud has [no API for likes](https://jira.atlassian.com/browse/BCLOUD-21086), so reply "agreed" there. What was learned is listed under **Team preferences**, where an administrator can remove it.
+
+Only repository members can use the chat, and only their likes count. On Bitbucket the events do not say who is a member, so in public repositories list people under **Maintainers**.
+
+## Length and tone
+
+A comment is at most two lines of text (about 220 characters), plus a code example. The full text of a finding stays in the dashboard. Under **Settings**, **Comments and summary**, an administrator sets the length and tone of comments, the length of the summary and which parts it has.
 
 ## Embedded projects
 

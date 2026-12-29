@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import db, gitops, metrics, net, prompts
+from . import db, gitops, learn, metrics, net, prompts
 from .chat import event_payload
 from .config import settings
 from .db import (
@@ -132,6 +132,8 @@ def handle_hook(slug: str, headers: dict, body: bytes) -> dict:
             row = s.scalar(select(PullRequest).where(PullRequest.project_id == p.id, PullRequest.number == ev.number))
             if row:
                 row.state, row.closed_at = "merged" if ev.merged else "closed", now()
+        if row and cfg.comments.learn:
+            enqueue(p.id, "likes", f"pr-{ev.number}", {"number": ev.number})
         if ev.merged:
             enqueue(p.id, "index", "index")
     elif ev.kind == "comment":
@@ -686,6 +688,8 @@ def patch_finding(fid: int, data: FindingPatch, u: User = Depends(admin)):
         if not f:
             raise HTTPException(404)
         f.status, f.closed_at = data.status, now() if data.status == "dismissed" else None
+        if data.status == "dismissed":
+            learn.withdraw(s, f.id)
     audit(u, f"set a finding to {data.status}", f"{f.tool}/{f.rule} {f.path}")
     return {}
 
@@ -798,7 +802,7 @@ class LearningIn(BaseModel):
 @app.get("/api/projects/{pid}/learnings")
 def learnings(pid: int, _: User = Depends(user)):
     with session() as s:
-        return [{"id": x.id, "text": x.text, "rule": x.rule, "path_glob": x.path_glob, "author": x.author, "at": x.created_at}
+        return [{"id": x.id, "text": x.text, "rule": x.rule, "path_glob": x.path_glob, "author": x.author, "at": x.created_at, "kind": x.kind}
                 for x in s.scalars(select(Learning).where(Learning.project_id == pid).order_by(Learning.id.desc()))]
 
 

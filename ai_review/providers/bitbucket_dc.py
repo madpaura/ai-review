@@ -79,6 +79,16 @@ class BitbucketDC(Provider):
     def fixed(self, number: int, comment_id: str, body: str) -> None:
         self.call("POST", self._pr(number) + "/comments", json={"text": f"{body}\n\n{SIGN}", "parent": {"id": int(comment_id)}})
 
+    def likes(self, number: int, comment_ids: list[str], maintainers: set[str]) -> dict[str, list[str]]:
+        public = self.call("GET", self._pr(number))["toRef"]["repository"].get("public", False)
+        out = {}
+        for cid in comment_ids:
+            got = self.call("GET", f"/rest/comment-likes/1.0/projects/{self.key}/repos/{self.slug}/pull-requests/{number}/comments/{cid}/likes", ok_missing=True) or {}
+            who = [u["name"] for u in got.get("values", []) if not public or u["name"].lower() in maintainers]
+            if who:
+                out[cid] = who
+        return out
+
     def status(self, sha: str, state: str, text: str, url: str) -> None:
         self.call("POST", f"/rest/build-status/1.0/commits/{sha}", json={
             "key": "ai-review", "name": "ai-review", "state": {"pending": "INPROGRESS", "success": "SUCCESSFUL"}.get(state, "FAILED"),

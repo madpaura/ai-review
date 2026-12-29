@@ -129,5 +129,31 @@ class GitHub(Provider):
     def fixed(self, number: int, comment_id: str, body: str) -> None:
         self.call("POST", f"/repos/{self.repo}/pulls/{number}/comments/{comment_id}/replies", ok_missing=True, json={"body": f"{body}\n{MARK}"})
 
+    def likes(self, number: int, comment_ids: list[str], maintainers: set[str]) -> dict[str, list[str]]:
+        want, good, team = set(comment_ids), ("+1", "heart", "hooray", "rocket"), {}
+        private = None
+
+        def member(login: str) -> bool:
+            """In a public repository anyone can react, so ask whether this person belongs to it."""
+            if login.lower() not in team:
+                try:
+                    team[login.lower()] = private or login.lower() in maintainers or self.call("GET", f"/repos/{self.repo}/collaborators/{login}", ok_missing=True) is not None
+                except ProviderError:  # the token may not ask
+                    team[login.lower()] = False
+            return team[login.lower()]
+
+        out: dict[str, list[str]] = {}
+        for c in self._pages(f"/repos/{self.repo}/pulls/{number}/comments"):
+            totals = c.get("reactions")
+            if str(c["id"]) not in want or (totals and not any(totals.get(k) for k in good)):
+                continue
+            got = self._pages(f"/repos/{self.repo}/pulls/comments/{c['id']}/reactions")
+            if got and private is None:
+                private = bool(self.call("GET", f"/repos/{self.repo}").get("private"))
+            who = [r["user"]["login"] for r in got if r["content"] in good and r.get("user") and r["user"].get("type") != "Bot" and member(r["user"]["login"])]
+            if who:
+                out[str(c["id"])] = who
+        return out
+
     def status(self, sha: str, state: str, text: str, url: str) -> None:
         self.call("POST", f"/repos/{self.repo}/statuses/{sha}", json={"state": state, "context": "ai-review", "description": text[:140], "target_url": url})

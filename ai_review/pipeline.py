@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from . import extras, gitops, prompts, render, review, sandbox
+from . import extras, gitops, learn, prompts, render, review, sandbox
 from .config import settings
 from .db import FindingRow, Learning, Project, PullRequest, Run, WikiPage, now, session
 from .knowledge import graph as kg
@@ -124,8 +124,10 @@ class Reviewer:
         gitops.export(repo, self.base_sha, self.base)
         self.diffs = [d for d in gitops.diff(repo, self.base_sha, head_sha) if not any(ignored(d.path, g) for g in self.cfg.review.ignore)]
         self.added = {d.path: set(d.added) for d in self.diffs}
+        if not trial:
+            learn.collect(pid, self.cfg, self.host, self.row.id, self.pr.number)
         with session() as s:
-            self.learnings = list(s.scalars(select(Learning).where(Learning.project_id == pid)))
+            self.learnings = list(s.scalars(select(Learning).where(Learning.project_id == pid).order_by(Learning.id)))
 
         found = self.analyse()
         deps, tool = extras.dependencies(self.diffs, self.base, self.head) if self.cfg.checks.dependencies else ([], {"name": "dependencies", "status": "off", "detail": ""})
@@ -232,7 +234,7 @@ class Reviewer:
             llm.check()
             rules = review.pick_rules(llm, library.rules, self.diffs, skipped)
             prompt = review.build_prompt(self.pr, self.diffs, skipped, touched, impact, graph, pages, rules, docs, self.learnings, found, earlier, self.cfg, self.metrics)
-            got: review.Review = llm.run("review", prompts.system(self.cfg.prompts, "review"), prompt, review.Review, kit)
+            got: review.Review = llm.run("review", prompts.system(self.cfg.prompts, "review", self.cfg.comments), prompt, review.Review, kit)
             good = [f for f in got.findings if f.path in self.added]
             kept = review.verify(llm, good, self.diffs, kit, library) if good and self.cfg.review.verify else good
         except LLMUnavailable as e:
@@ -352,7 +354,7 @@ class Reviewer:
         added = self.added[f["path"]]
         whole = all(n in added for n in range(a, b + 1))  # hosts only accept ranges inside the diff
         text = (gitops.read_file(self.head, f["path"]) or "").split("\n")
-        return Inline(f["path"], a, b if whole else a, render.inline(f, self.cfg.review.trigger), f["suggestion"] if whole else None, text[a - 1:b])
+        return Inline(f["path"], a, b if whole else a, render.inline(f | {"suggestion": f["suggestion"] if whole else None}, self.cfg.comments), f["suggestion"] if whole else None, text[a - 1:b])
 
 
 # Which finding names each analyzer step can produce.

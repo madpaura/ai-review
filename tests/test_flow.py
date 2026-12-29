@@ -10,7 +10,7 @@ from fakes import Fake, make_repo, publish, sh
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from ai_review import api, config, extras, jobs, worker
+from ai_review import api, config, extras, jobs, render, worker
 from ai_review.db import FindingRow, Learning, Run, Usage, session
 
 IMAGE = config.settings.default_image
@@ -107,15 +107,18 @@ def test_github_review_chat_and_second_push(world):
     assert inline and all(x["path"] and x["line"] for x in inline)
     assert any("```suggestion" in x["body"] for x in inline)
     shell = next(x["body"] for x in inline if x["path"] == "tools/upload.py" and x["line"] == 10)
-    assert "**High**" in shell and '```\nreturn subprocess.run(["curl"' in shell
+    assert "**High:**" in shell and '```\nreturn subprocess.run(["curl"' in shell
     summary = next(x["body"] for k, x in fake.calls if k == "summary")
-    based = next(x["body"] for x in inline if x["path"] == "src/parser.c" and "Based on" in x["body"])
-    assert f"[Frame parser](http://localhost:8080/#/projects/{p['id']}/wiki?page=frame-parser), rule \u201cparse_frame must reject" in based
-    assert "(from parser design)" in based and "/browse/FW-7)" in based and "made-up" not in based
+    based = next(x["body"] for x in inline if x["path"] == "src/parser.c" and "Frame parser" in x["body"])
+    assert f"[Frame parser](http://localhost:8080/#/projects/{p['id']}/wiki?page=frame-parser)" in based and "/browse/FW-7)" in based and "made-up" not in based
+    assert "rule \u201cparse_frame must reject" in ai[0].message and "(from parser design)" in ai[0].message  # the report keeps all of it
+    for x in inline:
+        words = render.FENCE.sub("", x["body"].replace("<!-- ai-review -->", "")).strip()
+        assert render.seen(words) <= 2 * render.WIDTH and "\n" not in words, words
     check = next(q["messages"][0]["content"] for q in fake.prompts if "<findings>" in str(q["messages"][0]["content"]))
     assert "Cites frame-parser#1: Frame parser: parse_frame must reject" in check and "Cites made-up#9: no such source" in check
     assert [(r["status"], r["reported"]) for r in run.summary["rules"]] == [("broken", True)] and run.metrics["context"]["rules_checked"] == 1
-    for part in ("### Wiki rules to look at", "Needs changes", "### Memory fitment", "| DTCM |", "Worst-case stack", "### Requirements", "Fix before merging"):
+    for part in ("### Wiki rules to look at", "Needs changes", "### Memory fitment", "| DTCM |", "Worst-case stack", "### Requirements: 0 of 1 met", "Fix before merging", "@help"):
         assert part in summary, part
     assert fake.statuses == ["pending", "failure"]
 
@@ -134,6 +137,17 @@ def test_github_review_chat_and_second_push(world):
     with session() as s:
         assert s.scalar(select(Learning).where(Learning.project_id == p["id"])).text == "we never use strcpy"
 
+    n = len(replies())
+    assert hook(c, p, {"X-GitHub-Event": "issue_comment"}, {"action": "created", "issue": {"number": 1, "pull_request": {}}, "comment": {
+        "id": 904, "body": "@help", "user": {"login": "kim"}, "author_association": "MEMBER"}}).json()["status"] == "queued"
+    drain()
+    assert "ignore rule" in [x["body"] for k, x in fake.calls if k == "summary"][-1] and len(replies()) == n
+    fake.calls = [(k, x) for k, x in fake.calls if not (k == "summary" and "ignore rule" in x["body"])]
+
+    # -- a like and an "agreed" become knowledge, once each
+    liked = next(f for f in rows if f.path == "tools/upload.py" and f.line == 10)
+    fake.likes[int(liked.comment_id)] = [{"content": "-1", "user": {"login": "lee"}}, {"content": "+1", "user": {"login": "kim"}}]
+
     # -- the author fixes the parser and pushes
     sh("git", "checkout", "-q", "main", "--", "src/parser.c", cwd=repo["src"])
     sh("git", "commit", "-qam", "fix parser", cwd=repo["src"])
@@ -151,10 +165,17 @@ def test_github_review_chat_and_second_push(world):
     assert len([1 for k, _ in fake.calls if k == "inline"]) == before, "a known finding was posted twice"
     assert sum(k == "summary" for k, _ in fake.calls) == 1 and any(k == "edit" for k, _ in fake.calls)
 
+    agreed = lambda: [x for x in c.get(f"/api/projects/{p['id']}/learnings").json() if x["kind"] == "agreed"]  # noqa: E731
+    assert [(x["author"], "[security]" in x["text"]) for x in agreed()] == [("kim", True)]
+    second = [q["messages"][0]["content"] for q in fake.prompts if "<comments_the_team_agreed_with>\n- [security]" in str(q["messages"][0]["content"])]
+    assert second and "- we never use strcpy" in second[0].partition("<comments_the_team_agreed_with>")[0]
+    c.delete(f"/api/learnings/{agreed()[0]['id']}")
+
     # -- the merge updates the code graph and leaves the model and the wiki alone
     asked = len(fake.prompts)
     hook(c, p, {"X-GitHub-Event": "pull_request"}, {"action": "closed", "pull_request": {**GH_PR["pull_request"], "merged": True}}); drain()
     assert len(fake.prompts) == asked and [w["at"] for w in c.get(f"/api/projects/{p['id']}/wiki").json()["pages"]] == written
+    assert not agreed(), "a preference that was removed came back"
 
     m = c.get("/api/metrics").json()
     assert m["kpi"]["reviews"] == 2 and m["kpi"]["accepted"] == 100 and m["memory"]

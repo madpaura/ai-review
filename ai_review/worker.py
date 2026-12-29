@@ -5,9 +5,9 @@ import threading
 
 from sqlalchemy import select
 
-from . import chat, gitops, jobs, pipeline
+from . import chat, gitops, jobs, learn, pipeline
 from .config import settings
-from .db import Project, Source, now, session
+from .db import Project, PullRequest, Source, now, session
 from .knowledge import wiki
 from .knowledge.sources import Atlassian
 from .llm import LLM, LLMUnavailable
@@ -18,6 +18,14 @@ log = logging.getLogger(__name__)
 
 def do_review(project_id: int, number: int, forced: bool = False, trial: dict | None = None) -> None:
     pipeline.review_pr(project_id, number, forced, trial)
+
+
+def do_likes(project_id: int, number: int) -> None:
+    _, cfg, _, host = pipeline.open_project(project_id)
+    with session() as s:
+        pr_id = s.scalar(select(PullRequest.id).where(PullRequest.project_id == project_id, PullRequest.number == number))
+    if pr_id:
+        learn.collect(project_id, cfg, host, pr_id, number)
 
 
 def do_index(project_id: int) -> None:
@@ -53,7 +61,7 @@ def do_wiki(project_id: int, sync: bool = False) -> None:
                     row.status = "failed"
 
 
-HANDLERS = {"review": do_review, "chat": lambda project_id, event: chat.handle(project_id, event), "index": do_index, "sync": do_sync, "wiki": do_wiki}
+HANDLERS = {"review": do_review, "chat": lambda project_id, event: chat.handle(project_id, event), "index": do_index, "likes": do_likes, "sync": do_sync, "wiki": do_wiki}
 
 
 def sweep() -> None:

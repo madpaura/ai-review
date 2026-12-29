@@ -13,6 +13,7 @@ from .gitops import FileDiff, read_file
 from .knowledge import wiki
 from .knowledge.cite import Library, rule_ids
 from .knowledge.graph import Graph, Touched
+from .learn import SHOWN
 from .llm import LLM, Tool
 from .providers import PR
 from .schema import ProjectSettings
@@ -26,8 +27,8 @@ class AIFinding(BaseModel):
     end_line: int
     severity: Severity
     category: Literal["bug", "security", "memory", "concurrency", "performance", "api", "embedded", "requirement", "test", "maintainability"]
-    title: str = Field(description="One sentence naming the defect.")
-    explanation: str = Field(description="The input or state that triggers it and what goes wrong, in two to four sentences.")
+    title: str = Field(description="One short sentence naming the defect.")
+    explanation: str = Field(description="The input or state that triggers it and what goes wrong. Does not repeat the title. The instructions set the length.")
     example: str = Field(description="A short code example of the fix. Empty when `replacement` says it all.")
     sources: list[str] = Field(description="Ids of the wiki rules (page#number), wiki pages or tickets this finding rests on, exactly as given. Empty if the code alone shows the defect.")
     replacement: str | None = Field(description="Exact new text for lines line..end_line, with indentation, only if replacing just those lines fixes it. Otherwise null.")
@@ -63,7 +64,7 @@ class Previous(BaseModel):
 
 
 class Review(BaseModel):
-    summary: str = Field(description="What this change does and the main concern, in two to four sentences.")
+    summary: str = Field(description="What this change does and the main concern. The instructions set the length.")
     walkthrough: list[FileNote]
     risk: Literal["low", "medium", "high"]
     risk_reason: str
@@ -133,7 +134,8 @@ def build_prompt(pr: PR, diffs: list[FileDiff], skipped: list[str], touched: lis
     return "\n\n".join(x for x in [
         part("pull_request", f"#{pr.number} {pr.title}\nAuthor: {pr.author}\nBranch: {pr.head_ref} into {pr.base_ref}\n\n{pr.body[:8000]}"),
         part("team_guidelines", cfg.review.guidelines),
-        part("team_preferences", "\n".join(f"- {x.text}" for x in learnings)),
+        part("team_preferences", "\n".join(f"- {x.text}" for x in learnings if x.kind != "agreed")),
+        part("comments_the_team_agreed_with", "\n".join(f"- {x.text}" for x in [x for x in learnings if x.kind == "agreed"][-SHOWN:])),
         part("tickets", "\n\n".join(f"{t}\n{b[:6000]}" for t, b, _ in tickets)),
         part("design_wiki", "\n\n".join(page_text(p, with_rules=False) for p in pages)),
         part("wiki_rules", "\n".join(f"[{i}] {r}" for i, r in rules.items())),
@@ -145,6 +147,7 @@ def build_prompt(pr: PR, diffs: list[FileDiff], skipped: list[str], touched: lis
         part("not_shown", "Too large to show, use read_file if needed: " + ", ".join(skipped) if skipped else ""),
         part("diff", "\n\n".join(f"=== {d.path} ({d.status}{' from ' + d.old_path if d.old_path else ''}) ===\n{d.text}" for d in diffs if d.path not in skipped)),
         "Review this change." + (" Go through every rule in wiki_rules. List the ones this change touches under `rules`, and report each broken one as a finding with the rule's id in `sources`." if rules else "")
+        + (" The comments the team agreed with show what this team finds useful: look for the same kinds of problems, but report one only if this change has it." if any(x.kind == "agreed" for x in learnings) else "")
         + (" A finding that rests on a wiki page or ticket names it in `sources`." if pages or tickets else ""),
     ] if x)
 
