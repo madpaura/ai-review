@@ -21,11 +21,12 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from . import db, metrics, prompts
+from . import db, metrics, net, prompts
 from .chat import event_payload
 from .config import settings
 from .db import (
     Audit,
+    Certificate,
     Delivery,
     Edge,
     FindingRow,
@@ -312,6 +313,57 @@ def test_llm(_: User = Depends(admin)):
     return attempt("AI model", lambda: f"Connected. {LLM(0, ProjectSettings()).probe()} answered.")
 
 
+# ---- certificates ----------------------------------------------------------------------------
+
+class CertIn(BaseModel):
+    pem: str = Field(max_length=200_000)
+
+
+class CertFrom(BaseModel):
+    url: str = Field(max_length=500)
+
+
+@app.get("/api/certificates")
+def certificates(_: User = Depends(admin)):
+    with session() as s:
+        return [{"id": c.id, **net.describe(net.read_pem(c.pem)[0])} for c in s.scalars(select(Certificate).order_by(Certificate.id))]
+
+
+@app.post("/api/certificates")
+def add_certificate(data: CertIn, u: User = Depends(admin)):
+    if "PRIVATE KEY" in data.pem:
+        raise HTTPException(422, "This holds a private key. Paste only the certificate, and treat the key as leaked if it went anywhere else.")
+    try:
+        new = [(net.to_pem(c), net.describe(c)) for c in net.read_pem(data.pem)]
+    except ValueError as e:
+        raise HTTPException(422, f"Could not read this certificate: {e}"[:300]) from None
+    with session() as s:
+        known = set(s.scalars(select(Certificate.pem)))
+        for pem, about in new:
+            if pem not in known:
+                s.add(Certificate(pem=pem))
+                s.add(Audit(actor=u.name, action="trusted a certificate", target=f"{about['subject']} {about['fingerprint']}"))
+    return {}
+
+
+@app.delete("/api/certificates/{cid}")
+def drop_certificate(cid: int, u: User = Depends(admin)):
+    with session() as s:
+        s.execute(delete(Certificate).where(Certificate.id == cid))
+    audit(u, "removed a certificate", str(cid))
+    return {}
+
+
+@app.post("/api/certificates/show")
+def show_certificate(data: CertFrom, _: User = Depends(admin)):
+    """What a server presents, for a person to compare before they trust it. The last one covers renewals of the first."""
+    try:
+        chain = net.presented(data.url)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError, KeyError) as e:
+        raise HTTPException(422, f"Could not read the certificate: {net.reason(e)}"[:400]) from None
+    return [{**net.describe(c), "pem": net.to_pem(c)} for c in chain]
+
+
 # ---- projects --------------------------------------------------------------------------------
 
 class ProjectIn(BaseModel):
@@ -434,7 +486,8 @@ def attempt(name: str, step) -> dict:
     try:
         return {"name": name, "ok": True, "message": step()}
     except (ProviderError, GitError, LLMUnavailable, httpx.HTTPError, httpx.InvalidURL, RuntimeError, ValueError, KeyError, OSError) as e:
-        return {"name": name, "ok": False, "message": (str(e) or type(e).__name__)[:400]}
+        kind, _ = net.explain(e)
+        return {"name": name, "ok": False, "message": (str(e) if isinstance(e, LLMUnavailable) else net.reason(e))[:600], **({"tls": kind} if kind else {})}
 
 
 class ReviewIn(BaseModel):

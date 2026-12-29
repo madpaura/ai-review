@@ -214,6 +214,14 @@ class ServerSettings(Base):
     llm_key: Mapped[str] = mapped_column(default="")  # encrypted JSON
 
 
+class Certificate(Base):
+    """An authority or server certificate to trust, besides the public ones."""
+    __tablename__ = "certificates"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    pem: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
 class Audit(Base):
     __tablename__ = "audit"
     id: Mapped[int] = mapped_column(primary_key=True)

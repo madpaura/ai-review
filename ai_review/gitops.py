@@ -9,6 +9,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import net
 from .config import settings
 from .providers import PR, Provider
 
@@ -20,6 +21,8 @@ class GitError(RuntimeError):
 def git(args: list[str], cwd: Path | None = None, header: str = "", env: dict | None = None, timeout: int = 600) -> str:
     e = {"PATH": os.environ["PATH"], "HOME": str(settings.data_dir), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8"}
     e |= {k: v for k, v in os.environ.items() if k.lower() in ("https_proxy", "no_proxy", "ssl_cert_file", "git_ssl_cainfo")}
+    if ca := net.bundle():
+        e["GIT_SSL_CAINFO"] = str(ca)
     if header:  # through the environment, so the token is not in the process list or on disk
         e |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraHeader", "GIT_CONFIG_VALUE_0": header}
     p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", *args], cwd=cwd, env=e | (env or {}),

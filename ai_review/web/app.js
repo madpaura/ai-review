@@ -210,7 +210,7 @@ async function projectsPage() {
 // The settings form is built from the server's schema, so a new option needs no work here.
 const WORDS = { races: "Shared data races", dma: "Cache and DMA safety", data_cache: "Data cache", cache_line: "Cache line (bytes)", atomic_bytes: "Largest atomic access (bytes)", multi_core: "Several cores share memory", lock_functions: "Lock and unlock functions", dma_transmit: "DMA transmit functions", dma_receive: "DMA receive functions", cache_clean: "Cache clean functions", cache_invalidate: "Cache invalidate functions", ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
-  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
+  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", check_certificate: "Check the server's certificate", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
   max_documents: "Documents, at most", update: "Update the wiki", image: "Container image", cpus: "CPUs", memory_mb: "Memory (MB)", run_fork_code: "Run code from forks", api_url: "Server address", monthly_budget_usd: "Monthly model budget (USD)", custom: "Commands", timeout: "Time limit (seconds)" };
 const OPTION = { 0: "Automatic", anthropic: "Claude", openai: "OpenAI", compatible: "OpenAI-compatible server", bearer: "Bearer token (standard)", x_api_key: "x-api-key header" };
 const LONG = /guidelines|command$/;
@@ -239,8 +239,27 @@ function secretBox(input, label, saved, removable = true) {
   input.id = "s-" + Math.random().toString(36).slice(2);
   return { el: h("div", { class: "f" }, h("label", { class: "f", htmlFor: input.id }, h("span", {}, label)), input, saved && removable && b), get: () => gone ? null : input.value };
 }
+// One certificate as rows a person can compare with what their IT department says.
+const certRow = (c, ...end) => h("tr", {}, h("td", { class: "wrap" }, h("strong", {}, c.subject), h("div", { class: "small" }, c.own ? "Its own authority" : `Issued by ${c.issuer}`), c.names.length > 0 && h("div", { class: "small" }, "For " + c.names.join(", "))),
+  h("td", { class: "wrap" }, h("code", {}, c.fingerprint)), h("td", { class: "nowrap" }, new Date(c.expires + "Z").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })), h("td", {}, end));
+function certificateCard(list, address, look) {
+  const text = h("textarea", { class: "code", placeholder: "-----BEGIN CERTIFICATE-----" }), file = h("input", { type: "file", accept: ".pem,.crt,.cer,.ca-bundle" }), url = h("input", { value: address, placeholder: "https://llm.example.com:8443" }), found = h("div", { role: "status" });
+  file.addEventListener("change", async () => { if (file.files[0]) text.value = await file.files[0].text(); });
+  const trust = async pem => { await api("/certificates", "POST", { pem }); toast("Trusted."); await render(); };
+  const show = async () => {
+    const chain = await api("/certificates/show", "POST", { url: url.value.trim() });
+    found.replaceChildren(h("p", {}, "The server shows this. Compare the fingerprint with one you got another way, such as from your IT department, before you trust it. The authority is the better choice, since it still works after the server's certificate is renewed."),
+      table(["Certificate", "SHA-256 fingerprint", "Expires", ""], chain.map(c => certRow(c, h("button", { type: "button", onclick: act(() => trust(c.pem)) }, "Trust")))));
+  };
+  if (look) act(show)({ currentTarget: { tagName: "" } });
+  return h("section", { class: "card", id: "certificates" }, h("h2", {}, "Certificates"), h("p", { class: "small" }, "Public authorities are trusted already. If a server uses a certificate from your company or one it made itself, add that here. It then counts for the model, the Git host, Confluence and Jira."),
+    list.length > 0 && table(["Certificate", "SHA-256 fingerprint", "Expires", ""], list.map(c => certRow(c, h("button", { class: "link", onclick: act(async () => { if (ask(`Stop trusting ${c.subject}?`)) { await api("/certificates/" + c.id, "DELETE"); await render(); } }) }, "Remove")))),
+    h("div", { class: "fields" },
+      h("form", { onsubmit: act(() => trust(text.value)) }, h("h3", {}, "Add a file or text"), h("label", { class: "f" }, h("span", {}, "PEM file"), file), h("label", { class: "f" }, h("span", {}, "Or paste it"), text), h("p", {}, h("button", {}, "Trust this certificate"))),
+      h("form", { onsubmit: act(show) }, h("h3", {}, "Read it from a server"), h("label", { class: "f" }, h("span", {}, "Address"), url), h("p", {}, h("button", {}, "Show its certificate")))), found);
+}
 async function serverPage() {
-  const d = await api("/llm"), fs = Object.fromEntries(Object.entries(d.schema.properties).map(([n, sc]) => [n, control(n, sc, d.settings[n], d.schema)])), out = h("div", { id: "checks" });
+  const [d, certs] = await Promise.all([api("/llm"), api("/certificates")]), fs = Object.fromEntries(Object.entries(d.schema.properties).map(([n, sc]) => [n, control(n, sc, d.settings[n], d.schema)])), out = h("div", { id: "checks" });
   const at = n => fs[n].el.querySelector("input, select"), keyBox = h("div"), note = h("p", { class: "small" }), forClaude = ["key_type", "fallback"], forOthers = ["price_input", "price_output"];
   let key;
   // Each provider keeps its own key, model and address, so changing the choice never mixes them.
@@ -259,7 +278,9 @@ async function serverPage() {
     h("form", { onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Language model"),
       note,
       h("div", { class: "fields" }, fs.provider.el, keyBox, Object.entries(fs).filter(([n]) => n !== "provider").map(([, f]) => f.el))),
-      h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/llm/test", "POST"); await render(); $("#checks")?.replaceChildren(checkList([r])); }) }, "Save and test"))), out];
+      h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/llm/test", "POST"); await render(); $("#checks")?.replaceChildren(checkList([r]));
+        const url = at("base_url").value || at("base_url").placeholder;
+        if (r.tls === "unknown") $("#certificates")?.replaceWith(certificateCard(certs, url, true)); }) }, "Save and test"))), out, certificateCard(certs, /^https:/.test(d.settings.base_url) ? d.settings.base_url : "")];
 }
 
 async function settingsPage(q, id) {

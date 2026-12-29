@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 import httpx
 from pydantic import BaseModel
 
+from . import net
+
 log = logging.getLogger(__name__)
 OPENAI_URL = "https://api.openai.com/v1"
 RETRY = {429, 500, 502, 503, 504, 529}
@@ -64,10 +66,10 @@ class Talk:
     """One exchange with the model. `send` returns its next move, `result` answers a tool call."""
 
     def __init__(self, provider: str, base_url: str, key: str, model: str, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[dict], effort: str,
-                 tries: int = 4, timeout: float = 1200):
+                 tries: int = 4, timeout: float = 1200, verify: bool = True):
         self.responses = provider == "openai"
         self.url = (base_url or OPENAI_URL).rstrip("/") + ("/responses" if self.responses else "/chat/completions")
-        self.http = httpx.Client(timeout=httpx.Timeout(timeout, connect=15), headers={"Authorization": f"Bearer {key}"} if key else {})
+        self.http = net.client(verify, timeout=httpx.Timeout(timeout, connect=15), headers={"Authorization": f"Bearer {key}"} if key else {})
         self.model, self.system, self.effort, self.tries = model, system, effort, tries
         self.tools = [{"name": t["name"], "description": t["description"], "parameters": t["input_schema"]} for t in tools]
         self.schema = strict_schema(schema) if schema else None
@@ -107,8 +109,8 @@ class Talk:
             except httpx.ReadTimeout:
                 raise ApiError("the model did not answer in time") from None
             except (httpx.HTTPError, httpx.InvalidURL) as e:
-                if tried >= self.tries or isinstance(e, httpx.UnsupportedProtocol | httpx.InvalidURL):
-                    raise ApiError(f"cannot reach the model: {e}") from None
+                if tried >= self.tries or isinstance(e, httpx.UnsupportedProtocol | httpx.InvalidURL) or net.explain(e)[0] not in ("", "other"):
+                    raise ApiError(f"cannot reach the model: {net.reason(e)}") from e
                 time.sleep(2 ** tried)
                 continue
             if r.status_code == 200:

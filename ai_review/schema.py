@@ -158,6 +158,7 @@ class LlmServer(Strict):
     model: str = Field("", description="Model id that projects use unless they name their own.")
     base_url: str = Field("", description="Needed for a compatible server, e.g. http://10.0.0.5:8000/v1. Otherwise only for a gateway.")
     key_type: Literal["bearer", "x_api_key"] = Field("bearer", description="Change this only if your gateway asks for the x-api-key header.")
+    check_certificate: bool = Field(True, description="Turn this off only for a server on a network you trust. Without the check, another machine could pose as the server and read your key and code. Adding its certificate below is safer.")
     fallback: bool = Field(True, description="If the model declines a request, let another Claude model answer. Turn off if your gateway rejects it.")
     price_input: float = Field(0, ge=0, description="USD per million tokens. At 0, cost shows as zero and the monthly budget has no effect.")
     price_output: float = Field(0, ge=0, description="USD per million tokens.")
