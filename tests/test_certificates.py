@@ -117,13 +117,13 @@ def test_what_is_wrong_is_named(c, serve, ca):
 def test_check_can_be_turned_off_for_the_model_only(c, serve, ca):
     url = serve(issue("llm", ca, san=LOCAL))
     assert check(c, url, check_certificate=False)["ok"]
-    p = c.post("/api/projects", json={"name": "T", "provider": "github", "repo": "a/b", "settings": {"api_url": url, "knowledge": {"jira_url": url}}, "secrets": {"token": "t", "atlassian_token": "t"}}).json()
+    p = c.post("/api/projects", json={"name": "T", "provider": "github", "repo": "a/b", "settings": {"api_url": url, "knowledge": {"jira_url": url}}, "secrets": {"token": "t", "jira_token": "t"}}).json()
     test = lambda: {x["name"]: x for x in c.post(f"/api/projects/{p['id']}/test").json()}  # noqa: E731
     got = test()
-    assert got["Git host"]["tls"] == got["Jira"]["tls"] == "unknown"
+    assert got["Code host"]["tls"] == got["Jira"]["tls"] == "unknown"
     c.post("/api/certificates", json={"pem": net.to_pem(ca[0])})
     got = test()
-    assert got["Jira"]["ok"] and "tls" not in got["Git host"]  # reached, though it is no Git host
+    assert got["Jira"]["ok"] and "tls" not in got["Code host"]  # reached, though it is no Git host
 
 
 def test_trusting_the_shown_certificate(c, serve, ca):

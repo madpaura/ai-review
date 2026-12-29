@@ -22,7 +22,7 @@ from .knowledge.cite import Library
 from .knowledge.sources import TICKET, Atlassian
 from .llm import LLM, LLMUnavailable
 from .providers import PR, Inline, Provider, connect
-from .schema import ProjectSettings, Prompts, rank
+from .schema import ProjectSettings, Prompts, rank, split_logins
 from .security import unseal
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 def open_project(project_id: int) -> tuple[Project, ProjectSettings, dict, Provider]:
     with session() as s:
         p = s.get(Project, project_id)
-    cfg, secrets = ProjectSettings.model_validate(p.settings), unseal(p.secrets)
+    cfg, secrets = ProjectSettings.model_validate(p.settings), split_logins(unseal(p.secrets))
     return p, cfg, secrets, connect(p.provider, p.repo, secrets, cfg.api_url)
 
 

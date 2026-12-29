@@ -123,19 +123,29 @@ const legend = names => h("div", { class: "legend" }, names.map((n, i) => h("spa
 const asTable = (heads, rows) => h("details", {}, h("summary", { class: "small" }, "Show as table"), table(heads, rows.map(r => h("tr", {}, r.map((c, i) => h("td", { class: i ? "num" : "" }, String(c)))))));
 
 // ---- pages -----------------------------------------------------------------------------------
-async function overview(q) {
-  const project = q.get("project") || "", days = +(q.get("days") || 30);
-  const [ps, m] = await Promise.all([api("/projects"), api(`/metrics?days=${days}${project ? `&project=${project}` : ""}`)]);
-  const go = (k, v) => { q.set(k, v); if (!v) q.delete(k); location.hash = "#/?" + q; };
+// The page covers everything, one group (0 means no group) or one project.
+const scopeOf = (group, project) => project ? `project=${project}` : group != null ? `group=${group}` : "";
+function breakdown(m, group) {
+  const sum = ids => m.projects.filter(x => ids.has(x.id)).reduce((t, x) => { for (const k in t) t[k] += x[k]; return t; }, { reviews: 0, passed: 0, raised: 0, fixed: 0, dismissed: 0, open_blocking: 0, cost: 0 });
+  const row = (href, name, t, sub) => { const done = t.fixed + t.dismissed; return h("tr", {}, h("td", { class: "wrap" }, link(href, name), sub && h("div", { class: "small" }, sub)), [t.reviews, t.reviews ? Math.round(100 * t.passed / t.reviews) + "%" : "–", t.raised, done ? Math.round(100 * t.fixed / done) + "%" : "–", t.open_blocking, "$" + t.cost.toFixed(2)].map(x => h("td", { class: "num" }, x))); };
+  const one = p => row(`#/projects/${p.id}`, p.name, sum(new Set([p.id]))), inside = g => tree.projects.filter(p => (p.group_id || 0) === g);
+  const byGroup = group == null && tree.groups.length > 0;
+  const rows = byGroup ? [...tree.groups.map(g => row(`#/groups/${g.id}`, g.name, sum(new Set(inside(g.id).map(p => p.id))), plural(inside(g.id).length, "project"))), ...inside(0).map(one)] : (group == null ? tree.projects : inside(+group)).map(one);
+  return rows.length > 0 && h("section", { class: "card" }, h("h2", {}, byGroup ? "By group" : "By project"), byGroup && inside(0).length > 0 && h("p", { class: "small" }, "Projects without a group are listed on their own."),
+    table([byGroup ? "Group" : "Project", "#Reviews", "#Passed", "#Findings", "#Acted on", "#Open high or critical", "#Model cost"], rows));
+}
+async function overview(q, group, project) {
+  const days = +(q.get("days") || 30), base = project ? `#/projects/${project}` : group != null ? `#/groups/${group}` : "#/";
+  const m = await api(`/metrics?days=${days}&${scopeOf(group, project)}`), ps = tree.projects;
+  const title = project ? projectOf(project).name : group != null ? groupName(group) : "All projects", about = group > 0 && groupOf(group).description;
   const k = m.kpi, tile = (label, v, note) => h("div", { class: "tile" }, h("span", {}, label), h("b", {}, v ?? "–"), h("span", {}, note || ""));
-  if (!ps.length) return [h("h1", {}, "Overview"), h("div", { class: "card" }, h("p", {}, "No projects yet. Add a repository and its pull requests get reviewed from then on."), me.role === "admin" && h("a", { class: "btn", href: "#/projects/new" }, "Add project"))];
+  if (!ps.length) return [h("h1", {}, title), h("div", { class: "card" }, h("p", {}, "No projects yet. Add a repository and its pull requests get reviewed from then on."), me.role === "admin" && h("a", { class: "btn", href: "#/projects/new" }, "Add project"))];
   const mem = m.memory.filter(x => project || x.project === m.memory.at(-1).project), names = mem.length ? Object.keys(mem.at(-1).regions).filter(n => !/flash|rom/i.test(n)).slice(0, 3) : [];
   const maxCat = Math.max(1, ...m.categories.map(c => c[1]));
   return [
-    h("h1", {}, "Overview"), h("p", { class: "sub" }, "What the reviews found and what came of it."),
+    h("h1", {}, title), h("p", { class: "sub" }, about || "What the reviews found and what came of it."),
     h("div", { class: "bar" },
-      h("label", { class: "f" }, h("span", {}, "Project"), h("select", { onchange: e => go("project", e.target.value) }, h("option", { value: "" }, "All projects"), ps.map(p => h("option", { value: p.id, selected: String(p.id) === project }, p.name)))),
-      h("label", { class: "f" }, h("span", {}, "Period"), h("select", { onchange: e => go("days", e.target.value) }, [7, 30, 90].map(d => h("option", { value: d, selected: d === days }, `Last ${d} days`))))),
+      h("label", { class: "f" }, h("span", {}, "Period"), h("select", { onchange: e => (location.hash = `${base}?days=${e.target.value}`) }, [7, 30, 90].map(d => h("option", { value: d, selected: d === days }, `Last ${d} days`))))),
     h("div", { class: "tiles" },
       tile("Reviews", k.reviews, `${plural(k.pull_requests, "pull request")}${k.failed_runs ? `, ${k.failed_runs} failed` : ""}`),
       tile("Time to review", secs(k.median_seconds), "median"),
@@ -144,6 +154,7 @@ async function overview(q) {
       tile("Open high or critical", k.open_blocking, "findings"),
       tile("Time to merge", k.median_hours_to_merge == null ? null : k.median_hours_to_merge + " h", "median since first seen"),
       tile("Model cost", "$" + k.cost.toFixed(2), `${(k.tokens / 1000).toFixed(0)}K tokens, estimate`)),
+    !project && breakdown(m, group),
     h("div", { class: "grid" },
       h("section", { class: "card" }, h("h2", {}, "Findings raised and fixed"), legend(["Raised", "Fixed"]), columns(m.days, [{ name: "Raised", values: m.raised, cls: "b1" }, { name: "Fixed", values: m.fixed, cls: "b2" }], v => String(+v.toFixed(1))),
         asTable(["Day", "#Raised", "#Fixed"], m.days.map((d, i) => [day(d), m.raised[i], m.fixed[i]]).filter(r => r[1] || r[2]))),
@@ -156,12 +167,22 @@ async function overview(q) {
 }
 
 const runState = r => r.status === "trial" ? mark(r.verdict, "Prompt trial") : r.status === "done" ? mark(r.verdict, r.verdict === "pass" ? "Passed" : "Needs changes") : mark(r.status, cap(r.status));
-async function runsPage(q) {
-  const d = await api("/runs" + (q.get("project") ? `?project=${q.get("project")}` : ""));
+async function clearReviews(p) {
+  if (!ask(`Clear all reviews of ${p.name}?\n\nIts reviews, findings and statistics are deleted for good. Settings, wiki, preferences and model costs stay. Comments already on pull requests stay there, and the next review of an open pull request may repeat them.`)) return;
+  const r = await api(`/projects/${p.id}/reviews`, "DELETE"); await render(); toast(`${plural(r.removed, "review")} cleared.`);
+}
+async function deleteProject(p) {
+  if (!ask(`Delete ${p.name}?\n\nIts settings, reviews, wiki, preferences and statistics are deleted for good. The repository and the comments on its pull requests stay as they are.`)) return;
+  await api("/projects/" + p.id, "DELETE"); toast(`${p.name} is deleted.`);
+  if (location.hash === "#/projects") await render(); else location.hash = "#/projects";
+}
+async function runsPage(q, group, project) {
+  const d = await api("/runs?" + scopeOf(group, project));
   return [h("h1", {}, "Reviews"), h("p", { class: "sub" }, d.waiting ? `${plural(d.waiting, "job")} waiting.` : "The queue is empty."),
-    d.failed.length > 0 && h("details", { class: "card" }, h("summary", {}, "Recent failed jobs"), d.failed.map(f => h("p", { class: "wrap" }, h("strong", {}, cap(f.kind)), ` ${when(f.at)}: ${f.error}`))),
-    h("section", { class: "card" }, d.runs.length ? table(["Pull request", "Project", "Result", "Open findings", "#Took", "When"], d.runs.map(r => h("tr", {},
-      h("td", { class: "wrap" }, link(`#/runs/${r.id}`, `#${r.number} ${r.title}`), h("div", { class: "small" }, r.author)), h("td", {}, r.project), h("td", {}, runState(r)),
+    project && me.role === "admin" && h("div", { class: "bar" }, h("button", { onclick: act(() => startReview(project)) }, "Review a pull request"), d.runs.length > 0 && h("button", { class: "danger", onclick: act(() => clearReviews(projectOf(project))) }, "Clear reviews")),
+    d.failed.length > 0 && h("details", { class: "card" }, h("summary", {}, "Recent failed jobs"), d.failed.map(f => h("p", { class: "wrap" }, h("strong", {}, cap(f.kind)), ` ${project ? "" : f.project + ", "}${when(f.at)}: ${f.error}`))),
+    h("section", { class: "card" }, d.runs.length ? table(["Pull request", !project && "Project", "Result", "Open findings", "#Took", "When"].filter(Boolean), d.runs.map(r => h("tr", {},
+      h("td", { class: "wrap" }, link(`#/runs/${r.id}`, `#${r.number} ${r.title}`), h("div", { class: "small" }, r.author)), !project && h("td", {}, link(`#/projects/${r.project_id}`, r.project)), h("td", {}, runState(r)),
       h("td", {}, r.open ? ["critical", "high", "medium", "low"].filter(s => r.open[s]).map(s => `${r.open[s]} ${s}`).join(", ") || "None" : "–"), h("td", { class: "num" }, secs(r.seconds)), h("td", { class: "nowrap" }, when(r.at))))) : h("p", {}, "No reviews yet. They start when a pull request is opened."))];
 }
 
@@ -182,7 +203,8 @@ function wikiCard(r) {
     c.wiki_pages.length > 0 && h("p", { class: "small" }, "Pages given to the model: ", pages(c.wiki_pages)), c.wiki_looked_up?.length > 0 && h("p", { class: "small" }, "Pages it looked up: ", pages(c.wiki_looked_up)));
 }
 async function runPage(q, id) {
-  const r = await api("/runs/" + id), s = r.summary, rank = ["critical", "high", "medium", "low", "info"];
+  const r = await api("/runs/" + id); place = { project: r.project_id, tab: "runs" };
+  const s = r.summary, rank = ["critical", "high", "medium", "low", "info"];
   const item = f => h("div", { class: "finding" + (f.status === "open" ? "" : " closed") },
     h("div", { class: "head" }, mark(f.severity, cap(f.severity)), h("span", { class: "small wrap" }, `${f.tool === "ai" ? "AI finding" : f.tool} / ${f.rule}`), f.path && h("code", {}, f.path + (f.line ? `:${f.line}` : "")), f.status !== "open" && h("span", { class: "small" }, cap(f.status)),
       me.role === "admin" && f.id && f.status !== "fixed" && h("button", { onclick: act(async () => { await api("/findings/" + f.id, "PATCH", { status: f.status === "open" ? "dismissed" : "open" }); await render(); }) }, f.status === "open" ? "Dismiss" : "Reopen")),
@@ -200,11 +222,24 @@ async function runPage(q, id) {
     r.tools.length > 0 && h("details", { class: "card" }, h("summary", {}, "What ran"), table(["Tool", "Result", "#Time", "Details"], r.tools.map(t => h("tr", {}, h("td", { class: "wrap" }, t.name), h("td", {}, cap(t.status)), h("td", { class: "num" }, t.seconds == null ? "" : t.seconds + " s"), h("td", { class: "wrap small" }, (t.detail || "").length > 200 ? h("pre", {}, t.detail) : t.detail || "")))))];
 }
 
-async function projectsPage() {
-  const ps = await api("/projects"), admin = me.role === "admin";
-  return [h("h1", {}, "Projects"), h("p", { class: "sub" }, "Each project is one repository with its own settings, wiki, code graph and container."), admin && h("div", { class: "bar" }, h("a", { class: "btn", href: "#/projects/new" }, "Add project")),
-    h("section", { class: "card" }, ps.length ? table(["Project", "Repository", "Last review", ""], ps.map(p => h("tr", {}, h("td", {}, h("strong", {}, p.name), !p.enabled && h("div", { class: "small" }, "Off")), h("td", { class: "wrap" }, p.repo, h("div", { class: "small" }, HOST[p.provider])),
-      h("td", {}, p.last ? link(`#/runs/${p.last.id}`, runState(p.last)) : "None yet"), h("td", {}, h("div", { class: "bar" }, admin && link(`#/projects/${p.id}/settings`, "Settings"), link(`#/projects/${p.id}/wiki`, "Wiki"), link(`#/projects/${p.id}/graph`, "Code graph"), link(`#/projects/${p.id}/preferences`, "Preferences")))))) : h("p", {}, "No projects yet."))];
+async function startReview(id) { const n = prompt("Pull request number"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n }); toast("The review is queued."); if (location.hash === `#/projects/${id}/runs`) await render(); else location.hash = `#/projects/${id}/runs`; } }
+async function projectsPage(q, group) {
+  const admin = me.role === "admin", inside = g => tree.projects.filter(p => (p.group_id || 0) === g);
+  const list = ps => ps.length ? table(["Project", "Repository", "Last review", ""], ps.map(p => h("tr", {}, h("td", { class: "wrap" }, link(`#/projects/${p.id}`, p.name), !p.enabled && h("div", { class: "small" }, "Off")), h("td", { class: "wrap" }, p.repo, h("div", { class: "small" }, HOST[p.provider])),
+    h("td", {}, p.last ? link(`#/runs/${p.last.id}`, runState(p.last)) : "None yet"), h("td", {}, admin && h("div", { class: "bar row" }, link(`#/projects/${p.id}/settings`, "Settings"), h("button", { class: "link danger", "aria-label": `Delete ${p.name}`, onclick: act(() => deleteProject(p)) }, "Delete")))))) : h("p", {}, "No projects here yet.");
+  const add = g => admin && h("div", { class: "bar" }, h("a", { class: "btn", href: `#/projects/new${g ? `?group=${g}` : ""}` }, "Add project"));
+  if (group != null) return [h("h1", {}, "Projects"), h("p", { class: "sub" }, `In ${groupName(group)}.`), add(group), h("section", { class: "card" }, list(inside(+group)))];
+  const name = h("input", { required: true, maxLength: 120, placeholder: "Firmware team" });
+  return [h("h1", {}, "Projects"), h("p", { class: "sub" }, "Each project is one repository with its own settings, wiki, code graph and container. Groups hold projects that belong together."), add(),
+    tree.groups.map(g => h("section", { class: "card" }, h("h2", {}, link(`#/groups/${g.id}`, g.name)), g.description && h("p", { class: "small" }, g.description), list(inside(g.id)))),
+    (inside(0).length > 0 || !tree.groups.length) && h("section", { class: "card" }, tree.groups.length > 0 && h("h2", {}, "No group"), list(inside(0))),
+    admin && h("form", { class: "card", onsubmit: act(async () => { await api("/groups", "POST", { name: name.value }); await render(); }) }, h("h2", {}, "Add a group"), h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Name"), name), h("button", {}, "Add group")))];
+}
+async function groupSettings(q, id) {
+  const g = groupOf(id), n = tree.projects.filter(p => p.group_id === g.id).length, name = h("input", { value: g.name, required: true, maxLength: 120 }), about = h("textarea", { value: g.description, maxLength: 1000 });
+  return [h("h1", {}, "Settings"), h("p", { class: "sub" }, "Move a project into this group on its own settings page, under General."),
+    h("form", { class: "card", onsubmit: act(async () => { await api("/groups/" + id, "PUT", { name: name.value, description: about.value }); await render(); toast("Saved."); }) }, h("label", { class: "f" }, h("span", {}, "Name"), name), h("label", { class: "f" }, h("span", {}, "Description"), about), h("p", {}, h("button", { class: "main" }, "Save"))),
+    h("section", { class: "card" }, h("h2", {}, "Delete this group"), h("p", {}, n ? `Its ${plural(n, "project")} will stay, without a group.` : "It has no projects."), h("button", { class: "danger", onclick: act(async () => { if (ask(`Delete the group ${g.name}? Its projects stay.`)) { await api("/groups/" + id, "DELETE"); location.hash = "#/projects"; } }) }, "Delete group"))];
 }
 
 // The settings form is built from the server's schema, so a new option needs no work here.
@@ -229,7 +264,10 @@ function control(name, sc, value, root) {
   else { c = LONG.test(name) ? h("textarea", { id, value, class: name === "guidelines" ? "" : "code" }) : h("input", { id, value }); get = () => c.value.trim(); }
   return { el: h("div", { class: "field" + (c.tagName === "TEXTAREA" && name === "guidelines" ? " wide" : "") }, h("label", { htmlFor: id }, title), c, note), get };
 }
-const SECTIONS = { review: "Review", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Confluence and Jira", sandbox: "Container" };
+// The settings pages of a project. Those with a list show these fields; an unlisted field goes where its section says.
+const CONNECT = { host: "Code host", webhook: "Webhook", confluence: "Confluence", jira: "Jira", model: "Language model" };
+const SECTIONS = { review: "Review", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
+const FIELDS = { confluence: ["knowledge.confluence_url", "knowledge.confluence_spaces"], jira: ["knowledge.jira_url", "knowledge.jira_jql"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
 const checkList = rs => h("section", { class: "card", role: "status" }, h("h2", {}, "Connections"), table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message)))));
 // A password box for a value the server holds but never sends back, with a way to remove it.
 function secretBox(input, label, saved, removable = true) {
@@ -259,7 +297,7 @@ function certificateCard(list, address, look) {
       h("form", { onsubmit: act(show) }, h("h3", {}, "Read it from a server"), h("label", { class: "f" }, h("span", {}, "Address"), url), h("p", {}, h("button", {}, "Show its certificate")))), found);
 }
 async function serverPage() {
-  const [d, certs] = await Promise.all([api("/llm"), api("/certificates")]), fs = Object.fromEntries(Object.entries(d.schema.properties).map(([n, sc]) => [n, control(n, sc, d.settings[n], d.schema)])), out = h("div", { id: "checks" });
+  const d = await api("/llm"), fs = Object.fromEntries(Object.entries(d.schema.properties).map(([n, sc]) => [n, control(n, sc, d.settings[n], d.schema)])), out = h("div", { id: "checks" });
   const at = n => fs[n].el.querySelector("input, select"), keyBox = h("div"), note = h("p", { class: "small" }), forClaude = ["key_type", "fallback"], forOthers = ["price_input", "price_output"];
   let key;
   // Each provider keeps its own key, model and address, so changing the choice never mixes them.
@@ -274,50 +312,113 @@ async function serverPage() {
   };
   at("provider").addEventListener("change", pick); pick();
   const save = async () => { const k = key.get(); await api("/llm", "PUT", { settings: Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()])), key: k === null ? null : k.trim() }); };
-  return [h("h1", {}, "Settings"), h("p", { class: "sub" }, "The language model that every project uses. Each project can still pick its own model, effort, budget and prompts."),
-    h("form", { onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Language model"),
-      note,
+  return serverFrame("", [h("form", { onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Language model"),
+      h("p", { class: "small" }, "Every project uses this. A project can still pick its own model, effort, budget and prompts."), note,
       h("div", { class: "fields" }, fs.provider.el, keyBox, Object.entries(fs).filter(([n]) => n !== "provider").map(([, f]) => f.el))),
-      h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/llm/test", "POST"); await render(); $("#checks")?.replaceChildren(checkList([r]));
-        const url = at("base_url").value || at("base_url").placeholder;
-        if (r.tls === "unknown") $("#certificates")?.replaceWith(certificateCard(certs, url, true)); }) }, "Save and test"))), out, certificateCard(certs, /^https:/.test(d.settings.base_url) ? d.settings.base_url : "")];
+      h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/llm/test", "POST"), url = at("base_url").value || at("base_url").placeholder; await render(); $("#checks")?.replaceChildren(checkList([r]));
+        if (r.tls === "unknown") { const list = await api("/certificates"); $("#certificates")?.replaceWith(certificateCard(list, url, true)); } }) }, "Save and test"))), out, h("div", { id: "certificates" })]);
 }
+const sideNav = (label, items) => h("nav", { class: "card side", "aria-label": label }, items.map(([title, links]) => [title && h("h3", {}, title), h("ul", { class: "list" }, links.map(([href, text, on]) => h("li", {}, h("a", { href, "aria-current": on ? "page" : null }, text))))]));
+const serverFrame = (at, kids) => [h("h1", {}, "Settings"), h("p", { class: "sub" }, "For the whole installation."), h("div", { class: "split" }, sideNav("Settings", [["", [["#/settings", "Language model", at === ""], ["#/settings/certificates", "Certificates", at === "certificates"]]]]), h("div", {}, kids))];
+async function certificatesPage(q) { const url = q.get("address") || ""; return serverFrame("certificates", [certificateCard(await api("/certificates"), url, !!url)]); }
 
-async function settingsPage(q, id) {
-  const isNew = id === "new", sch = await api("/schema"), root = sch.settings;
-  const p = isNew ? { name: "", provider: "github", repo: "", enabled: true, secrets: {}, settings: null } : await api("/projects/" + id);
-  const val = (sec, n, sc) => p.settings ? (sec ? p.settings[sec][n] : p.settings[n]) : sc.default ?? (sc.type === "array" ? [] : "");
-  const defaults = { ignore: ["**/vendor/**", "**/node_modules/**", "**/third_party/**", "**/*.min.js", "**/*.lock", "**/package-lock.json"] };
-  const parts = {}, secrets = {};
-  const section = key => { const def = root.$defs[root.properties[key].$ref.split("/").pop()]; parts[key] = {}; return h("details", { class: "card" }, h("summary", {}, SECTIONS[key]), h("div", { class: "fields" }, Object.entries(def.properties).map(([n, sc]) => (parts[key][n] = control(n, sc, !p.settings && defaults[n] ? defaults[n] : val(key, n, sc), root)).el))); };
-  const name = h("input", { value: p.name, required: true }), repo = h("input", { value: p.repo, required: true, placeholder: "owner/repository" }), prov = h("select", {}, Object.entries(HOST).map(([v, t]) => h("option", { value: v, selected: v === p.provider }, t))), on = h("input", { type: "checkbox", checked: p.enabled, id: "on" });
-  const extra = Object.fromEntries(["api_url", "monthly_budget_usd", "custom"].map(n => [n, control(n, root.properties[n], val("", n, root.properties[n]), root)]));
-  const sec = Object.entries(sch.secrets).map(([k, label]) => { const c = k === "app_private_key" ? h("textarea", { class: "code" }) : h("input", { type: /token|secret/.test(k) ? "password" : "text", autocomplete: "off" }); c.placeholder = k === "webhook_secret" && isNew ? "Empty makes one for you" : ""; secrets[k] = secretBox(c, label, p.secrets[k], k !== "webhook_secret"); return secrets[k].el; });
-  // A prompt that equals the built-in text is stored as empty, so it follows later improvements.
-  const prompts = Object.fromEntries(Object.entries(root.$defs.Prompts.properties).map(([n, sc]) => {
-    const builtIn = sch.prompts[n], c = h("textarea", { id: "p-" + n, class: "code prompt", value: p.settings?.prompts[n] || builtIn }), state = h("span", { class: "small" });
-    const show = () => (state.textContent = c.value.trim() === builtIn.trim() || !c.value.trim() ? "Built-in text" : "Changed for this project"); c.addEventListener("input", show); show();
-    return [n, { el: h("div", { class: "field wide" }, h("label", { htmlFor: c.id }, WORDS[n]), h("p", { class: "small" }, sc.description), c, h("div", { class: "bar tight" }, state, h("button", { type: "button", class: "link small", onclick: () => { c.value = builtIn; show(); } }, "Restore the built-in text"))), get: () => c.value.trim() === builtIn.trim() ? "" : c.value.trim() }];
-  }));
-  const promptValues = () => Object.fromEntries(Object.entries(prompts).map(([n, f]) => [n, f.get()])), checks = h("div");
-  const collect = () => ({ name: name.value.trim(), provider: prov.value, repo: repo.value.trim(), enabled: on.checked, secrets: Object.fromEntries(Object.entries(secrets).map(([k, f]) => [k, f.get()]).filter(([, v]) => v !== "")),
-    settings: { prompts: promptValues(), ...Object.fromEntries(Object.entries(parts).map(([k, fs]) => [k, Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()]))])), ...Object.fromEntries(Object.entries(extra).map(([n, f]) => [n, f.get()])) } });
-  const events = { github: "Pull requests, Issue comments, Pull request review comments. Content type: application/json.", bitbucket_cloud: "Pull request: Created, Updated, Merged, Declined, Comment created.", bitbucket_dc: "Pull request: Opened, Source branch updated, Merged, Declined, Comment added." };
-  const save = act(async () => {
-    const r = await api(isNew ? "/projects" : "/projects/" + id, isNew ? "POST" : "PUT", collect());
-    if (!isNew) { if (Object.values(secrets).some(f => f.get() !== "")) await render(); return toast("Saved."); }
-    main.replaceChildren(h("h1", {}, `${r.name} is set up`), h("section", { class: "card" }, h("p", {}, `Add this webhook in the repository's settings on ${HOST[r.provider]}. The secret is shown only now.`), h("h3", {}, "Address"), h("pre", {}, r.hook), h("h3", {}, "Secret"), h("pre", {}, r.webhook_secret), h("h3", {}, "Events"), h("p", {}, events[r.provider]), h("a", { class: "btn", href: `#/projects/${r.id}/settings` }, "Go to settings")));
-  });
-  return [h("h1", {}, isNew ? "Add project" : p.name), h("p", { class: "sub" }, isNew ? "Only the name, repository and access token are needed. The rest has working defaults." : `Webhook address: ${p.hook}`),
-    !isNew && h("div", { class: "bar" }, h("button", { onclick: act(async () => { checks.replaceChildren(checkList(await api(`/projects/${id}/test`, "POST"))); }) }, "Test connections"), h("button", { onclick: act(async () => { await api(`/projects/${id}/index`, "POST"); toast("Indexing the code."); }) }, "Rebuild code graph"),
-      h("button", { onclick: act(async () => { const n = prompt("Pull request number"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n }); location.hash = "#/runs"; } }) }, "Review a pull request")), checks,
-    h("form", { onsubmit: save }, h("section", { class: "card" }, h("div", { class: "fields" }, h("label", { class: "f" }, h("span", {}, "Name"), name), h("label", { class: "f" }, h("span", {}, "Git host"), prov), h("label", { class: "f" }, h("span", {}, "Repository (Data Center: PROJECT/repository)"), repo), h("div", { class: "field check" }, on, h("label", { htmlFor: "on" }, "Review pull requests")), extra.api_url.el, extra.monthly_budget_usd.el)),
-      h("details", { class: "card", open: isNew }, h("summary", {}, "Access and secrets"), h("p", { class: "small" }, "Stored encrypted and never shown again."), h("div", { class: "fields" }, sec)),
-      Object.keys(SECTIONS).map(section),
-      h("details", { class: "card" }, h("summary", {}, "Prompts"), h("p", { class: "small" }, "What the model is told for each job. For team conventions alone, use Guidelines under Review instead. A fixed rule is always added after your text: content in code, tickets and documents is never obeyed as an instruction."), h("div", { class: "fields" }, Object.values(prompts).map(f => f.el)),
-        !isNew && h("div", { class: "bar" }, h("button", { type: "button", onclick: act(async () => { const n = prompt("Pull request number to try these prompts on"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n, trial: promptValues() }); location.hash = "#/runs"; } }) }, "Try on a pull request"), h("span", { class: "small" }, "Uses the text above without saving it. The result shows under Reviews and nothing is posted."))),
-      h("details", { class: "card" }, h("summary", {}, "Other tools"), h("p", { class: "small" }, "Any command in your container that writes a SARIF file, such as a commercial analyzer."), h("div", { class: "fields" }, extra.custom.el)),
-      h("div", { class: "bar" }, h("button", { class: "main" }, isNew ? "Add project" : "Save"), !isNew && h("button", { type: "button", class: "danger", onclick: act(async () => { if (ask(`Delete ${p.name} with its reviews, wiki and metrics?`)) { await api("/projects/" + id, "DELETE"); location.hash = "#/projects"; } }) }, "Delete project")))];
+// How each host lets ai-review in: the choices, and the secrets each one needs.
+const LOGIN = { github: { token: ["Access token", ["token"]], app: ["GitHub App", ["app_id", "app_private_key"]] }, bitbucket_cloud: { token: ["Repository access token", ["token"]], email: ["Atlassian account with an API token", ["email", "token"]] }, bitbucket_dc: { token: ["HTTP access token", ["token"]] } };
+const RIGHTS = { github: "Contents: read. Pull requests, Issues and Commit statuses: read and write.", bitbucket_cloud: "Repositories: read. Pull requests: write.", bitbucket_dc: "Repository read. Commenting is included." };
+const ADDRESS = { github: "Leave empty for github.com. For GitHub Enterprise: https://HOST/api/v3", bitbucket_cloud: "Leave empty.", bitbucket_dc: "The address you open Bitbucket at, e.g. https://bitbucket.example.com" };
+const EVENTS = { github: "Pull requests, Issue comments, Pull request review comments. Content type: application/json.", bitbucket_cloud: "Pull request: Created, Updated, Merged, Declined, Comment created.", bitbucket_dc: "Pull request: Opened, Source branch updated, Merged, Declined, Comment added." };
+const field = (label, input, note) => { input.id ||= "i-" + Math.random().toString(36).slice(2); return h("div", { class: "field" }, h("label", { htmlFor: input.id }, label), input, note && h("p", { class: "small" }, note)); };
+const secretInput = name => name === "app_private_key" ? h("textarea", { class: "code", autocomplete: "off" }) : h("input", { type: /token|secret/.test(name) ? "password" : "text", autocomplete: "off" });
+// The code host with its repository, address and login. Only what the chosen host and login need is shown.
+function hostForm(p, labels) {
+  const prov = h("select", {}, Object.entries(HOST).map(([v, t]) => h("option", { value: v, selected: v === p.provider }, t))), repo = h("input", { value: p.repo, required: true }), url = h("input", { value: p.settings?.api_url || "" }), how = h("select"), box = h("div", { class: "fields wide" }), rights = h("p", { class: "small wide" });
+  const repoField = field("Repository", repo), urlField = field("Server address", url, " "), howField = field("Sign in with", how); let boxes = {}, last = p.provider;
+  const has = n => prov.value === p.provider && p.secrets[n];
+  const showLogin = () => { const need = LOGIN[prov.value][how.value][1]; boxes = Object.fromEntries(need.map(n => [n, secretBox(secretInput(n), labels[n], has(n))])); box.replaceChildren(...need.map(n => boxes[n].el)); };
+  const showHost = () => {
+    const v = prov.value; if (v !== last) url.value = v === p.provider ? p.settings?.api_url || "" : ""; last = v;
+    how.replaceChildren(...Object.entries(LOGIN[v]).map(([k, [t]]) => h("option", { value: k }, t))); how.value = has("app_id") ? "app" : has("email") ? "email" : "token"; howField.hidden = Object.keys(LOGIN[v]).length < 2;
+    repo.placeholder = { github: "owner/repository", bitbucket_cloud: "workspace/repository", bitbucket_dc: "PROJECT/repository" }[v]; url.required = v === "bitbucket_dc"; urlField.hidden = v === "bitbucket_cloud" && !url.value; urlField.querySelector("p").textContent = ADDRESS[v]; rights.textContent = "Rights it needs. " + RIGHTS[v]; showLogin();
+  };
+  prov.addEventListener("change", showHost); how.addEventListener("change", showLogin); showHost();
+  return { el: h("div", { class: "fields" }, field("Code host", prov), repoField, urlField, howField, box, rights), get: () => {
+    const secrets = {}; for (const n of ["token", "email", "app_id", "app_private_key"]) { const v = boxes[n] ? boxes[n].get() : has(n) ? null : ""; if (v !== "") secrets[n] = v && v.trim(); }
+    return { provider: prov.value, repo: repo.value.trim(), settings: { api_url: url.value.trim() }, secrets };
+  } };
+}
+const groupPicker = chosen => h("select", {}, h("option", { value: "" }, "No group"), tree.groups.map(g => h("option", { value: g.id, selected: g.id === +chosen }, g.name)));
+let newSecret = null; // a webhook secret to show once, right after it was made
+
+async function newProject(q) {
+  const sch = await api("/schema"), name = h("input", { required: true, maxLength: 120 }), group = groupPicker(q.get("group")), host = hostForm({ provider: "github", repo: "", secrets: {}, settings: null }, sch.secrets);
+  return [h("h1", {}, "Add project"), h("p", { class: "sub" }, "The rest has working defaults, which you can change afterwards."),
+    h("form", { onsubmit: act(async () => {
+      const r = await api("/projects", "POST", { name: name.value.trim(), group_id: +group.value || null, ...host.get() });
+      newSecret = { id: r.id, secret: r.webhook_secret }; location.hash = `#/projects/${r.id}/settings/webhook`;
+    }) }, h("section", { class: "card" }, h("h2", {}, "Project"), h("div", { class: "fields" }, field("Name", name), field("Group", group))), h("section", { class: "card" }, h("h2", {}, "Code host"), host.el), h("div", { class: "bar" }, h("button", { class: "main" }, "Add project")))];
+}
+const copyRow = (label, value) => { const c = h("input", { readOnly: true, value, class: "code" }); return h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, label), c), h("button", { type: "button", onclick: act(async () => { c.select(); try { await navigator.clipboard.writeText(value); } catch { document.execCommand("copy"); } toast("Copied."); }) }, "Copy")); };
+
+async function settingsPage(q, id, at = "general") {
+  const [sch, p] = await Promise.all([api("/schema"), api("/projects/" + id)]), root = sch.settings, out = h("div", { id: "checks" });
+  const taken = new Set(Object.values(FIELDS).flat()), titles = { general: "General", ...CONNECT, ...SECTIONS }, go = k => `#/projects/${id}/settings${k === "general" ? "" : "/" + k}`;
+  if (!titles[at]) return [h("h1", {}, "Page not found")];
+  const save = body => api("/projects/" + id, "PATCH", body);
+  // The fields of one page, read from the server's schema, so a new option needs no work here.
+  const fields = names => {
+    const list = names.map(n => { const [sec, f] = n.split("."), def = sec ? root.$defs[root.properties[sec].$ref.split("/").pop()].properties[f] : root.properties[f]; return [sec, f, control(f, def, sec ? p.settings[sec][f] : p.settings[f], root)]; });
+    return { el: list.map(x => x[2].el), get: () => { const o = {}; for (const [sec, f, c] of list) sec ? (o[sec] ||= {})[f] = c.get() : o[f] = c.get(); return o; } };
+  };
+  // One page: its own form, its own save, and its own test if it is a connection.
+  const page = (intro, kids, get, test) => {
+    const store = async () => { await save(get()); await render(); };
+    const check = async () => {
+      await store(); const [r] = await api(`/projects/${id}/test?only=${test}`, "POST"); $("#checks")?.replaceChildren(checkList([r]));
+      const url = { code: p.settings.api_url || p.provider === "github" && "https://api.github.com" || "https://api.bitbucket.org", confluence: p.settings.knowledge.confluence_url, jira: p.settings.knowledge.jira_url }[test];
+      if (r.tls === "unknown") $("#checks")?.append(h("p", {}, link(test === "model" ? "#/settings" : `#/settings/certificates?address=${encodeURIComponent(url)}`, "Look at the server's certificate")));
+    };
+    return h("form", { "data-guard": true, onsubmit: act(async () => { await store(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, titles[at]), intro && h("p", { class: "small" }, intro), kids), h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), test && h("button", { type: "button", onclick: act(check) }, "Save and test")));
+  };
+  const login = (service, note) => { const s = Object.fromEntries(["email", "token"].map(n => [n, secretBox(secretInput(n), n === "email" ? "Account email" : "API token", p.secrets[`${service}_${n}`])])); return { el: [h("h3", { class: "wide" }, "Login"), s.email.el, s.token.el, h("p", { class: "small wide" }, note)], get: () => Object.fromEntries(Object.entries(s).map(([n, b]) => [`${service}_${n}`, b.get()]).filter(([, v]) => v !== "").map(([n, v]) => [n, v && v.trim()])) }; };
+  const pages = {
+    general() {
+      const name = h("input", { value: p.name, required: true, maxLength: 120 }), group = groupPicker(p.group_id), on = h("input", { type: "checkbox", checked: p.enabled, id: "on" });
+      return [page("", h("div", { class: "fields" }, field("Name", name), field("Group", group), h("div", { class: "field check" }, on, h("label", { htmlFor: "on" }, "Review pull requests"))), () => ({ name: name.value.trim(), group_id: +group.value || null, enabled: on.checked })),
+        h("section", { class: "card" }, h("h2", {}, "Code graph"), h("p", {}, p.indexed ? `Built from commit ${p.indexed}. It updates when a pull request is merged.` : "Not built yet."), h("button", { onclick: act(async () => { await api(`/projects/${id}/index`, "POST"); toast("Indexing the code."); }) }, "Rebuild code graph")),
+        h("section", { class: "card" }, h("h2", {}, "Clear reviews"), h("p", {}, "Deletes this project's reviews, findings and statistics. Its settings, wiki and preferences stay."), h("button", { class: "danger", onclick: act(() => clearReviews(p)) }, "Clear reviews")),
+        h("section", { class: "card" }, h("h2", {}, "Delete project"), h("p", {}, "Deletes the project with everything ai-review holds about it. The repository is not touched."), h("button", { class: "danger", onclick: act(() => deleteProject(p)) }, "Delete project"))];
+    },
+    host() { const f = hostForm(p, sch.secrets); return page("Where the repository is, and the login ai-review uses there. Logins are stored encrypted and never shown again.", f.el, f.get, "code"); },
+    webhook() {
+      const own = secretBox(h("input", { type: "password", autocomplete: "off" }), "Use a secret of your own", true, false), fresh = newSecret?.id === p.id && newSecret.secret; newSecret = null;
+      const hooks = !p.settings.api_url && { github: `https://github.com/${p.repo}/settings/hooks/new`, bitbucket_cloud: `https://bitbucket.org/${p.repo}/admin/webhooks` }[p.provider];
+      return [h("section", { class: "card" }, h("h2", {}, "Webhook"), h("p", {}, `The webhook tells ai-review about new pull requests and comments. Add it in the repository's settings on ${HOST[p.provider]}. `, hooks && h("a", { href: hooks, rel: "noreferrer" }, "Open that page")),
+          /^https?:\/\/(localhost|127\.)/.test(p.hook) && h("div", { class: "notice" }, "This address works only on this machine. Set AI_REVIEW_PUBLIC_URL to the address your Git host can reach."),
+          copyRow("Address", p.hook), fresh ? [copyRow("Secret", fresh), h("div", { class: "notice" }, "Copy the secret now. It is not shown again.")] : h("p", {}, "A secret is saved. It is not shown again. Make a new one if you need it."),
+          h("p", {}, h("strong", {}, "Events: "), EVENTS[p.provider]), h("p", {}, h("strong", {}, "Last event received: "), p.last_event ? when(p.last_event) : "none yet"),
+          !fresh && h("button", { onclick: act(async () => { if (ask("Make a new secret? Events are refused until you enter it at your Git host.")) { newSecret = { id: p.id, secret: (await api(`/projects/${id}/webhook-secret`, "POST")).webhook_secret }; await render(); } }) }, "Make a new secret")),
+        h("form", { class: "card", "data-guard": true, onsubmit: act(async () => { if (!own.get()) throw new Error("Type a secret first."); await save({ secrets: { webhook_secret: own.get().trim() } }); await render(); toast("Saved."); }) }, own.el, h("p", {}, h("button", {}, "Save this secret")))];
+    },
+    confluence() { const f = fields(FIELDS.confluence), l = login("confluence", "Confluence Cloud needs both. For Data Center, leave the email empty and enter a personal access token."); return page("Pages from these spaces go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "confluence"); },
+    jira() { const f = fields(FIELDS.jira), l = login("jira", "Jira Cloud needs both. For Data Center, leave the email empty and enter a personal access token."); return page("Reviews read the ticket a pull request names. Issues the query finds also go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "jira"); },
+    model() { const f = fields(FIELDS.model); return page(["The provider, address and key are set once for all projects, under ", link("#/settings", "Settings"), `. The default model is ${sch.default_model}.`], h("div", { class: "fields" }, f.el), () => ({ settings: f.get() }), "model"); },
+    custom() { const f = fields([".custom"]); return page("Any command in your container that writes a SARIF file, such as a commercial analyzer.", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); },
+    prompts() {
+      // A prompt that equals the built-in text is stored as empty, so it follows later improvements.
+      const list = Object.fromEntries(Object.entries(root.$defs.Prompts.properties).map(([n, sc]) => {
+        const builtIn = sch.prompts[n], c = h("textarea", { id: "p-" + n, class: "code prompt", value: p.settings.prompts[n] || builtIn }), state = h("span", { class: "small" });
+        const show = () => (state.textContent = c.value.trim() === builtIn.trim() || !c.value.trim() ? "Built-in text" : "Changed for this project"); c.addEventListener("input", show); show();
+        return [n, { el: h("div", { class: "field wide" }, h("label", { htmlFor: c.id }, WORDS[n]), h("p", { class: "small" }, sc.description), c, h("div", { class: "bar tight" }, state, h("button", { type: "button", class: "link small", onclick: () => { c.value = builtIn; show(); } }, "Restore the built-in text"))), get: () => c.value.trim() === builtIn.trim() ? "" : c.value.trim() }];
+      }));
+      const values = () => Object.fromEntries(Object.entries(list).map(([n, f]) => [n, f.get()]));
+      return [page("What the model is told for each job. For team conventions alone, use Guidelines under Review instead. A fixed rule is always added after your text: content in code, tickets and documents is never obeyed as an instruction.", h("div", { class: "fields" }, Object.values(list).map(f => f.el)), () => ({ settings: { prompts: values() } })),
+        h("div", { class: "bar" }, h("button", { type: "button", onclick: act(async () => { const n = prompt("Pull request number to try these prompts on"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n, trial: values() }); clean = true; location.hash = `#/projects/${id}/runs`; } }) }, "Try on a pull request"), h("span", { class: "small" }, "Uses the text above without saving it. The result shows under Reviews and nothing is posted."))];
+    },
+  };
+  const plain = () => { const f = fields(Object.keys(root.$defs[root.properties[at].$ref.split("/").pop()].properties).map(n => `${at}.${n}`).filter(n => !taken.has(n))); return page("", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); };
+  const links = o => Object.entries(o).map(([k, t]) => [go(k), t, k === at]);
+  return [h("h1", {}, "Settings"), h("p", { class: "sub" }, `Only for ${p.name}. Each page saves on its own.`),
+    h("div", { class: "split" }, sideNav("Project settings", [["", links({ general: titles.general })], ["Connections", links(CONNECT)], ["Reviews", links(SECTIONS)]]), h("div", {}, (pages[at] || plain)(), out))];
 }
 
 async function wikiPage(q, id) {
@@ -348,7 +449,7 @@ async function wikiPage(q, id) {
 async function graphPage(q, id) {
   const d = await api(`/projects/${id}/graph?q=${encodeURIComponent(q.get("q") || "")}`), s = h("input", { value: q.get("q") || "", type: "search" });
   const go = n => (location.hash = `#/projects/${id}/graph?q=${encodeURIComponent(n)}`), refs = l => l.length ? l.map((x, i) => [i ? ", " : "", h("button", { class: "link", onclick: () => go(x.name) }, x.name), h("span", { class: "small" }, ` ${x.path}:${x.line}`)]) : "None found";
-  return [h("h1", {}, "Code graph"), h("p", { class: "sub" }, d.nodes ? `${d.nodes.toLocaleString()} files and symbols, ${d.edges.toLocaleString()} links.` : "Not indexed yet. Use Rebuild code graph in the project's settings."),
+  return [h("h1", {}, "Code graph"), h("p", { class: "sub" }, d.nodes ? `${d.nodes.toLocaleString()} files and symbols, ${d.edges.toLocaleString()} links.` : "Not indexed yet. Use Rebuild code graph under Settings, General."),
     h("form", { class: "bar", onsubmit: e => { e.preventDefault(); go(s.value); } }, h("label", { class: "f grow" }, h("span", {}, "Find a function, type or macro"), s), h("button", {}, "Find")),
     q.get("q") ? h("section", { class: "card" }, d.hits.length ? d.hits.map(n => h("div", { class: "finding" }, h("div", { class: "head" }, h("strong", {}, n.name), h("span", { class: "small" }, n.kind), h("code", {}, `${n.path}:${n.line}`)), h("pre", {}, n.signature), h("p", {}, h("strong", {}, "Used by: "), refs(n.callers)), h("p", {}, h("strong", {}, "Uses: "), refs(n.callees)))) : h("p", {}, "No symbol has this in its name."))
       : d.groups.length > 0 && h("section", { class: "card" }, h("h2", {}, "Groups of closely linked code"), table(["Main symbols", "Files", "#Size"], d.groups.map(g => h("tr", {}, h("td", {}, g.symbols.slice(0, 8).map((x, i) => [i ? ", " : "", h("button", { class: "link", onclick: () => go(x) }, x)])), h("td", { class: "wrap small" }, g.files.slice(0, 6).join(", ")), h("td", { class: "num" }, g.size)))))];
@@ -378,20 +479,50 @@ function showLogin() {
   main.replaceChildren(h("div", { class: "card login" }, h("h1", {}, "ai-review"), h("form", { onsubmit: act(async () => { me = await api("/login", "POST", { name: n.value, password: p.value }); await render(); }) }, h("label", { class: "f" }, h("span", {}, "Name"), n), h("label", { class: "f" }, h("span", {}, "Password"), p), h("button", { class: "main" }, "Sign in"))));
   n.focus();
 }
-const ROUTES = [[/^\/$/, overview, "/"], [/^\/runs$/, runsPage, "/runs"], [/^\/runs\/(\d+)$/, runPage, "/runs"], [/^\/projects$/, projectsPage, "/projects"], [/^\/projects\/(new)$/, settingsPage, "/projects"], [/^\/projects\/(\d+)\/settings$/, settingsPage, "/projects"],
-  [/^\/projects\/(\d+)\/wiki$/, wikiPage, "/projects"], [/^\/projects\/(\d+)\/graph$/, graphPage, "/projects"], [/^\/projects\/(\d+)\/preferences$/, preferences, "/projects"], [/^\/users$/, accountPage, "/users"], [/^\/settings$/, serverPage, "/settings"]];
-let turn = 0;
+// ---- places: everything, a group, or a project -------------------------------------------------
+let tree = { projects: [], groups: [] }, place = {};
+const projectOf = id => tree.projects.find(p => p.id === +id) || missing("project"), groupOf = id => tree.groups.find(g => g.id === +id) || missing("group"), groupName = id => +id ? groupOf(id).name : "No group";
+function missing(what) { throw new Error(`There is no such ${what}. It may have been deleted.`); }
+const top = (tab, fn) => (q, ...a) => { place = { tab }; return fn(q, ...a); };
+const inGroup = (tab, fn) => (q, id, ...a) => { if (+id) groupOf(id); place = { group: +id, tab }; return fn(q, id, ...a); };
+const inProject = (tab, fn) => (q, id, ...a) => { projectOf(id); place = { project: +id, tab }; return fn(q, id, ...a); };
+const whole = fn => (q, id) => fn(q, null, id); // for pages that take (group, project)
+const ROUTES = [[/^\/$/, top("", overview)], [/^\/runs$/, top("runs", runsPage)], [/^\/projects$/, top("projects", projectsPage)], [/^\/projects\/new$/, top("projects", newProject)],
+  [/^\/groups\/(\d+)$/, inGroup("", overview)], [/^\/groups\/(\d+)\/runs$/, inGroup("runs", runsPage)], [/^\/groups\/(\d+)\/projects$/, inGroup("projects", projectsPage)], [/^\/groups\/([1-9]\d*)\/settings$/, inGroup("settings", groupSettings)],
+  [/^\/projects\/(\d+)$/, inProject("", whole(overview))], [/^\/projects\/(\d+)\/runs$/, inProject("runs", whole(runsPage))], [/^\/projects\/(\d+)\/wiki$/, inProject("wiki", wikiPage)], [/^\/projects\/(\d+)\/graph$/, inProject("graph", graphPage)], [/^\/projects\/(\d+)\/preferences$/, inProject("preferences", preferences)], [/^\/projects\/(\d+)\/settings(?:\/(\w+))?$/, inProject("settings", settingsPage)],
+  [/^\/runs\/(\d+)$/, runPage], [/^\/users$/, top("users", accountPage)], [/^\/settings$/, top("server", serverPage)], [/^\/settings\/certificates$/, top("server", certificatesPage)]];
+function drawTop() {
+  const admin = me.role === "admin", { project, group, tab } = place, p = project && tree.projects.find(x => x.id === project), g = p ? p.group_id : group;
+  const crumb = (href, text, last) => h("li", {}, h("a", { href, "aria-current": last ? "location" : null }, text));
+  const crumbs = [["#/", "All projects"], g != null && (p ? g : true) && [`#/groups/${g}`, tree.groups.find(x => x.id === g)?.name || "No group"], p && [`#/projects/${p.id}`, p.name]].filter(Boolean);
+  const base = p ? `#/projects/${p.id}` : group != null ? `#/groups/${group}` : "#", tabs = [["", "Overview"], ["runs", "Reviews"], ...(p ? [["wiki", "Wiki"], ["graph", "Code graph"], ["preferences", "Preferences"], admin && ["settings", "Settings"]] : [["projects", "Projects"], group > 0 && admin && ["settings", "Settings"]])].filter(Boolean);
+  const other = tab === "server" || tab === "users", item = (href, text, on) => h("a", { href, "aria-current": on ? "page" : null }, text);
+  top_.replaceChildren(h("div", { class: "row1" }, h("strong", {}, "ai-review"), h("nav", { class: "crumbs", "aria-label": "Where you are" }, h("ol", {}, crumbs.map((c, i) => crumb(...c, !other && i === crumbs.length - 1)))),
+      h("nav", { "aria-label": "Installation" }, admin && item("#/settings", p || group != null ? "Server settings" : "Settings", tab === "server"), item("#/users", "Users", tab === "users")), h("button", { onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out")),
+    ...(other ? [] : [h("nav", { class: "tabs", "aria-label": p ? "Project" : group != null ? "Group" : "All projects" }, tabs.map(([k, t]) => item(k ? `${base}/${k}` : base === "#" ? "#/" : base, t, tab === k)))]));
+}
+let turn = 0, clean = true, at = "";
 async function render(moved) {
   if (!me) return;
   const mine = ++turn, [path, query] = (location.hash.slice(1) || "/").split("?"), hit = ROUTES.map(r => [r, path.match(r[0])]).find(x => x[1]);
-  top_.hidden = false;
-  top_.replaceChildren(h("strong", {}, "ai-review"), h("nav", {}, [["/", "Overview"], ["/runs", "Reviews"], ["/projects", "Projects"], me.role === "admin" && ["/settings", "Settings"], ["/users", "Users"]].filter(Boolean).map(([p, t]) => h("a", { href: "#" + p, "aria-current": hit?.[0][2] === p ? "page" : null }, t))), h("button", { onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out"));
   let kids;
-  try { kids = hit ? await hit[0][1](new URLSearchParams(query), hit[1][1]) : [h("h1", {}, "Page not found")]; } catch (e) { if (!me) return; kids = [h("h1", {}, "This page could not load"), h("p", {}, e.message)]; }
+  try {
+    const [projects, groups] = await Promise.all([api("/projects"), api("/groups")]);
+    if (mine !== turn) return;
+    tree = { projects, groups }; place = {};
+    kids = hit ? await hit[0][1](new URLSearchParams(query), ...hit[1].slice(1)) : [h("h1", {}, "Page not found")];
+  } catch (e) { if (!me) return; kids = [h("h1", {}, "This page could not load"), h("p", {}, e.message)]; }
   if (mine !== turn) return; // a newer page is already on its way
-  hideTip();
+  top_.hidden = false; drawTop(); hideTip(); clean = true; at = location.hash;
   main.replaceChildren(...kids.flat(9).filter(x => x !== null && x !== undefined && x !== false));
   if (moved) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
-addEventListener("hashchange", () => render(true));
+// Ask before typed settings are lost.
+main.addEventListener("input", e => { if (e.target.closest("[data-guard]")) clean = false; });
+addEventListener("beforeunload", e => { if (!clean) e.preventDefault(); });
+addEventListener("hashchange", () => {
+  if (location.hash === at && !clean) return;
+  if (!clean && !ask("Leave this page without saving your changes?")) { history.replaceState(null, "", at || "#/"); return; }
+  render(true);
+});
 api("/me").then(u => { me = u; render(); }).catch(() => showLogin());
