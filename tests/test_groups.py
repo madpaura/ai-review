@@ -17,11 +17,11 @@ from ai_review.pipeline import open_project
 def c():
     with TestClient(api.app, headers={"X-AI-Review": "1"}) as c:
         c.post("/api/login", json={"name": "admin", "password": "test-password"})
-        yield c
-        for p in c.get("/api/projects").json():
+        for p in c.get("/api/projects").json():  # what other tests left
             c.delete(f"/api/projects/{p['id']}")
         for g in c.get("/api/groups").json():
             c.delete(f"/api/groups/{g['id']}")
+        yield c
 
 
 def project(c, name, **kw):
