@@ -18,6 +18,7 @@ from .config import settings
 from .db import FindingRow, Learning, Project, PullRequest, Run, WikiPage, now, session
 from .knowledge import graph as kg
 from .knowledge import wiki
+from .knowledge.cite import Library
 from .knowledge.sources import TICKET, Atlassian
 from .llm import LLM, LLMUnavailable
 from .providers import PR, Inline, Provider, connect
@@ -217,20 +218,23 @@ class Reviewer:
                 try:
                     d = jira.ticket(t)
                     if d:
-                        docs.append((d.title, d.text))
+                        docs.append((d.title, d.text, d.url))
                 except Exception as e:
                     self.notes.append(f"Could not read {t} from Jira: {type(e).__name__}")
         names = {t.name for t in touched}
-        pages: list[WikiPage] = wiki.search(self.project.id, f"{self.pr.title} {self.pr.body} {' '.join(names)} {' '.join(self.added)}", names)
-        self.metrics["context"] = {"touched_symbols": len(touched), "graph_nodes": len(graph.nodes), "wiki_pages": [p.slug for p in pages], "tickets": [t for t, _ in docs]}
+        pages: list[WikiPage] = wiki.search(self.project.id, f"{self.pr.title} {self.pr.body} {' '.join(names)} {' '.join(self.added)}", names, near=graph.neighbours(touched))
+        library = Library(self.project.id, list(wiki.all_pages(self.project.id).values()), docs)
+        self.metrics["context"] = {"touched_symbols": len(touched), "graph_nodes": len(graph.nodes), "wiki_pages": [p.slug for p in pages], "tickets": [t for t, *_ in docs], "rules_checked": 0}
         skipped = review.select_files(self.diffs, self.cfg.review.max_diff_lines)
-        kit = review.tools(self.head, graph, self.project.id)
+        looked_up: set[str] = set()
+        kit = review.tools(self.head, graph, self.project.id, looked_up)
         try:
             llm.check()
-            prompt = review.build_prompt(self.pr, self.diffs, skipped, touched, impact, graph, pages, docs, self.learnings, found, earlier, self.cfg, self.metrics)
+            rules = review.pick_rules(llm, library.rules, self.diffs, skipped)
+            prompt = review.build_prompt(self.pr, self.diffs, skipped, touched, impact, graph, pages, rules, docs, self.learnings, found, earlier, self.cfg, self.metrics)
             got: review.Review = llm.run("review", prompts.system(self.cfg.prompts, "review"), prompt, review.Review, kit)
             good = [f for f in got.findings if f.path in self.added]
-            kept = review.verify(llm, good, self.diffs, kit) if good and self.cfg.review.verify else good
+            kept = review.verify(llm, good, self.diffs, kit, library) if good and self.cfg.review.verify else good
         except LLMUnavailable as e:
             self.notes.append(f"No AI review in this run: {e}. The tool results below are complete.")
             self.metrics["ai"] = False
@@ -240,6 +244,10 @@ class Reviewer:
             self.notes.append(f"Not reviewed by the model because the change is too large: {', '.join(skipped[:8])}{' and more' if len(skipped) > 8 else ''}")
         self.data |= got.model_dump(include={"summary", "walkthrough", "risk", "risk_reason", "review_minutes", "requirements", "questions"})
         self.ai_state = {x.id: x.fixed for x in got.previous}
+        self.metrics["context"] |= {"rules_checked": len(library.rules), "wiki_looked_up": sorted(looked_up - {p.slug for p in pages})}
+        cited = {hit[0] for f in kept for n in f.sources if (hit := library.find(n))}
+        checks = {hit[0]: (hit[1], c) for c in got.rules if (hit := library.find(c.id)) and hit[1].kind == "rule"}
+        self.data["rules"] = [{"page": r.title, "url": r.url, "rule": r.text, "status": c.status, "note": c.note, "reported": key in cited} for key, (r, c) in checks.items()]
         # The model may demote minor tool noise. It may not wave away anything that can fail the gate.
         for t in got.tool_triage:
             if not 0 <= t.id < len(found):
@@ -253,7 +261,7 @@ class Reviewer:
         for f in kept:
             end = max(f.end_line, f.line)
             row = extras.finding("ai", f.category, "static" if f.category in ("bug", "api", "maintainability", "concurrency", "performance", "requirement") else f.category,
-                                 f.severity, f"**{f.title}**\n\n{f.explanation}", f.path, f.line)
+                                 f.severity, f"**{f.title}**\n\n{f.explanation}" + (f"\n\n{basis}" if (basis := library.basis(f.sources)) else ""), f.path, f.line)
             row |= {"end_line": end, "suggestion": f.replacement}
             if f.example.strip():
                 row["fix"] = code_block(f.example)

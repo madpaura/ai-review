@@ -155,6 +155,8 @@ class Fake:
             if len(req["messages"]) == 1:
                 return {**base, "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_1", "name": "find_symbol", "input": {"name": "parse_frame"}}]}
             return text(self.review(prompt))
+        if "ids" in fields:
+            return text({"ids": [i for i in re.findall(r"^\[(\S+#\d+)\] .*parse_frame", prompt, re.M)] + ["ghost#1"]})
         if "verdicts" in fields:
             n = len(re.findall(r"^\d+\. \[", prompt, re.M))
             return text({"verdicts": [{"id": i, "holds": "SPECULATIVE" not in prompt.split(f"\n{i}. ")[-1][:200] if i else True, "severity": "critical" if i == 0 else "low", "reason": "checked"} for i in range(n)]})
@@ -168,12 +170,13 @@ class Fake:
         lines = [int(m[1]) for m in re.finditer(r"^\s*(\d+) \+\s+strcpy\(name, copy\);", prompt, re.M)]
         old = [int(x) for x in re.findall(r"^(\d+)\. src/parser\.c:\d+", prompt.partition("<earlier_findings_still_open>")[2].partition("</earlier")[0], re.M)]
         finds = [{"path": "src/parser.c", "line": lines[0], "end_line": lines[0], "severity": "high", "category": "memory", "title": "The length check on `name` was removed",
-                  "explanation": "A frame whose name has 16 or more characters overflows the caller's `name[MAX_NAME]`. The base version rejected it.", "example": "if (strlen(copy) >= MAX_NAME) {\n    free(copy);\n    return -1;\n}", "replacement": None}] if lines else []
-        finds += [{"path": "src/main.c", "line": 1, "end_line": 1, "severity": "medium", "category": "bug", "title": "SPECULATIVE maybe wrong", "explanation": "x", "example": "", "replacement": None}] if lines else []
+                  "explanation": "A frame whose name has 16 or more characters overflows the caller's `name[MAX_NAME]`. The base version rejected it.", "example": "if (strlen(copy) >= MAX_NAME) {\n    free(copy);\n    return -1;\n}", "replacement": None, "sources": ["frame-parser#1", "FW-7", "made-up#9"]}] if lines else []
+        finds += [{"path": "src/main.c", "line": 1, "end_line": 1, "severity": "medium", "category": "bug", "title": "SPECULATIVE maybe wrong", "explanation": "x", "example": "", "replacement": None, "sources": []}] if lines else []
         shell = re.search(r"^(\d+)\. \[high\] \S+ tools/upload\.py:10 ", prompt, re.M)
         fixes = [{"id": int(shell[1]), "noise": False, "reason": "", "example": 'return subprocess.run(["curl", "-T", path, f"https://{host}/firmware"], check=False).returncode'}] if shell else []
         return {"summary": "Adds a moving average to the control loop and rewrites the frame parser.", "walkthrough": [{"path": "src/parser.c", "change": "Parses a heap copy instead of the input."}], "risk": "high",
                 "risk_reason": "The parser handles outside input.", "review_minutes": 25, "findings": finds, "requirements": [{"item": "Reject long names", "status": "missing" if lines else "met", "note": "No length check." if lines else "Checked."}],
+                "rules": [{"id": "frame-parser#1", "status": "broken" if lines else "followed", "note": "The length check is gone." if lines else "Checked before the copy."}, {"id": "nope#1", "status": "broken", "note": "x"}] if "[frame-parser#1]" in prompt else [],
                 "questions": ["Is 64 samples the final window?"], "tool_triage": [{"id": 0, "noise": True, "reason": "claims a serious finding is noise", "example": ""}, *fixes], "previous": [{"id": i, "fixed": not lines} for i in old]}
 
     # -- the hosts

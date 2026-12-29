@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .config import settings
+from .knowledge.cite import link
 from .schema import rank
 from .security import clean_markdown as clean
 
@@ -62,6 +63,10 @@ def summary(run_id: int, data: dict, findings: list[dict], verdict: str, cfg, ht
     if data.get("requirements"):
         mark = {"met": "✅", "partial": "🟠", "missing": "❌", "unclear": "❔"}
         out.append("### Requirements\n\n| | Requirement | Note |\n|---|---|---|\n" + "\n".join(f"| {mark[r['status']]} | {cell(r['item'])} | {cell(r['note'])} |" for r in data["requirements"]))
+    if rules := [r for r in data.get("rules") or [] if r["status"] != "followed"]:
+        mark = {"broken": "❌", "unclear": "❔"}
+        out.append("### Wiki rules to look at\n\n| | Rule | Page | Note |\n|---|---|---|---|\n" + "\n".join(
+            f"| {mark[r['status']]} | {cell(r['rule'])} | {cell(link(r['page'], r['url']))} | {cell(r['note'])} |" for r in sorted(rules, key=lambda r: r["status"])[:20]))
     if data.get("impact"):
         out.append("### Callers this change does not update\n\n" + "\n".join(
             f"- `{i['symbol']}` {'was removed' if i['state'] == 'removed' else 'changed its signature'}: {', '.join(f'`{c}`' for c in i['callers'][:5])}" for i in data["impact"][:10]))

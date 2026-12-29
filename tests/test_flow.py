@@ -89,7 +89,7 @@ def test_github_review_chat_and_second_push(world):
 
     # -- what the model was given
     first = next(q for q in fake.prompts if "walkthrough" in q["output_config"].get("format", {}).get("schema", {}).get("properties", {}))["messages"][0]["content"]
-    for part in ("<tickets>\nFW-7", "Rules to enforce:\n- parse_frame must reject", "<memory_report>", "<tool_results>", "=== src/parser.c"):
+    for part in ("<tickets>\nFW-7", "<wiki_rules>\n[frame-parser#1] parse_frame must reject", "<memory_report>", "<tool_results>", "=== src/parser.c"):
         assert part in first, part
     looked_up = [m for q in fake.prompts for m in q["messages"] if isinstance(m["content"], list) and m["content"][0].get("type") == "tool_result"]
     assert "called or used by: main (src/main.c" in looked_up[0]["content"][0]["content"]
@@ -101,7 +101,13 @@ def test_github_review_chat_and_second_push(world):
     shell = next(x["body"] for x in inline if x["path"] == "tools/upload.py" and x["line"] == 10)
     assert "**High**" in shell and '```\nreturn subprocess.run(["curl"' in shell
     summary = next(x["body"] for k, x in fake.calls if k == "summary")
-    for part in ("Needs changes", "### Memory fitment", "| DTCM |", "Worst-case stack", "### Requirements", "Fix before merging"):
+    based = next(x["body"] for x in inline if x["path"] == "src/parser.c" and "Based on" in x["body"])
+    assert f"[Frame parser](http://localhost:8080/#/projects/{p['id']}/wiki?page=frame-parser), rule \u201cparse_frame must reject" in based
+    assert "(from parser design)" in based and "/browse/FW-7)" in based and "made-up" not in based
+    check = next(q["messages"][0]["content"] for q in fake.prompts if "<findings>" in str(q["messages"][0]["content"]))
+    assert "Cites frame-parser#1: Frame parser: parse_frame must reject" in check and "Cites made-up#9: no such source" in check
+    assert [(r["status"], r["reported"]) for r in run.summary["rules"]] == [("broken", True)] and run.metrics["context"]["rules_checked"] == 1
+    for part in ("### Wiki rules to look at", "Needs changes", "### Memory fitment", "| DTCM |", "Worst-case stack", "### Requirements", "Fix before merging"):
         assert part in summary, part
     assert fake.statuses == ["pending", "failure"]
 

@@ -67,7 +67,7 @@ Use a separate bot account, so comments do not appear under a person's name. To 
 1. Fetches the change and brings the code graph up to date with the base branch.
 2. **Static container:** lint, style, static analysis and security checks. No code from the pull request runs here.
 3. **Dynamic container:** build, tests, coverage, valgrind and the firmware memory check. It is separate, so code under test cannot alter the static results.
-4. Collects context: callers and callees from the graph, wiki pages and their rules, Jira tickets named in the title, branch or description, and team preferences.
+4. Collects context: callers and callees from the graph, the best-matching wiki pages, every wiki rule, Jira tickets named in the title, branch or description, and team preferences.
 5. The model reviews the change and can look up code, symbols and wiki pages. A second pass tries to disprove each finding, and only those that survive are posted.
 6. Posts inline comments and one summary that is edited on later pushes. Findings that are gone get a "Fixed" reply. Nothing is posted twice.
 
@@ -111,6 +111,8 @@ The containers have no network, so dependencies must be in the image or the repo
 ## Wiki and graph
 
 The **wiki** is written by the model from uploads (PDF, Word, HTML, Markdown, text), Confluence spaces and Jira queries. New documents are merged into topic pages with sources and checkable rules. Pages you edit are kept as you left them. The sync runs when you press the button, or from a scheduler that calls `POST /api/projects/<id>/sync`.
+
+In a review, **every rule** in the wiki is held against the change. If the rules are too long for one request (about 40,000 characters), the model first goes through all of them in parts and keeps the ones that could apply, which costs extra calls. Pages are chosen by word search, with more weight for pages that name a changed symbol and some for its callers and callees. A finding that rests on a rule, page or ticket links to it, and the second pass checks the finding against what the source says. The report shows the pages used and each rule the change touches.
 
 The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. For each change it spreads out from the changed symbols over calls, types and includes, and combines that with word search.
 
