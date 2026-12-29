@@ -161,9 +161,7 @@ class Fake:
             n = len(re.findall(r"^\d+\. \[", prompt, re.M))
             return text({"verdicts": [{"id": i, "holds": "SPECULATIVE" not in prompt.split(f"\n{i}. ")[-1][:200] if i else True, "severity": "critical" if i == 0 else "low", "reason": "checked"} for i in range(n)]})
         if "pages" in fields:
-            return text({"pages": [{"slug": "frame-parser", "title": "Frame parser", "body": "`parse_frame` names are at most 15 characters. See [[code-map]].", "rules": ["parse_frame must reject names longer than MAX_NAME - 1"]}]})
-        if "body" in fields:
-            return text({"body": "## Control loop\n\n`pid_step` runs from the timer interrupt."})
+            return text({"pages": [{"slug": "frame-parser", "title": "Frame parser", "body": "`parse_frame` names are at most 15 characters.", "rules": ["parse_frame must reject names longer than MAX_NAME - 1"]}]})
         return text("Yes. `strcpy(name, copy)` writes past `name` once the text before `=` is 16 characters or longer. Ping @everyone.")
 
     def review(self, prompt: str) -> dict:

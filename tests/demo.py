@@ -41,6 +41,7 @@ with TestClient(api.app, headers={"X-AI-Review": "1"}) as c:
         "build": {"test_command": "make test", "leak_commands": ["./build/test_parser"]},
         "embedded": {"enabled": True, "build_command": "make all", "elf": "build/firmware.elf", "max_growth_bytes": 256}}}).json()
     c.post(f"/api/projects/{p['id']}/documents", files={"file": ("parser-design.md", b"# Parser\nNames are at most 15 characters.")})
+    c.post(f"/api/projects/{p['id']}/build-wiki")
     drain()
     for action in ("opened", "synchronize"):
         raw = json.dumps({**HOOK, "action": action}).encode()

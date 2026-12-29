@@ -44,10 +44,10 @@ from .db import (
     session,
 )
 from .gitops import GitError, default_branch
-from .jobs import enqueue
+from .jobs import enqueue, last, next_wiki_update
 from .knowledge import sources, wiki
 from .knowledge.graph import Graph
-from .llm import LLM, LLMUnavailable, server
+from .llm import LLM, LLMUnavailable, price, server
 from .providers import PROVIDERS, ProviderError, connect, is_ours
 from .schema import SECRET_NAMES, LlmServer, ProjectSettings, Prompts
 from .security import check_password, hash_password, seal, token_hash, unseal, verify_signature
@@ -514,11 +514,34 @@ def get_metrics(project: int | None = None, days: int = 30, _: User = Depends(us
 
 # ---- knowledge -------------------------------------------------------------------------------
 
+def wiki_state(p: Project) -> dict:
+    cfg = ProjectSettings.model_validate(p.settings)
+    job, built = last(p.id, "wiki", "sync"), last(p.id, "wiki", status="done")
+    sizes = wiki.waiting(p.id)
+    tokens = wiki.estimate(sizes)
+    rate = price(LLM(p.id, cfg).model, server()[0])
+    return {"job": {"kind": job.kind, "status": job.status, "error": job.error} if job else None, "built_at": built.claimed_at if built else None, "waiting": len(sizes),
+            "tokens": sum(tokens), "cost": round((tokens[0] * rate[0] + tokens[1] * rate[1]) / 1e6, 2) if any(rate) else None,
+            "every": cfg.knowledge.update, "next": next_wiki_update(p.id, cfg.knowledge.update), "remote": bool(cfg.knowledge.confluence_url or (cfg.knowledge.jira_url and cfg.knowledge.jira_jql))}
+
+
+@app.post("/api/projects/{pid}/build-wiki")
+def build_wiki(pid: int, u: User = Depends(admin)):
+    """Take in the documents that wait. The first time this builds the wiki."""
+    p = one(pid)
+    if not wiki.waiting(pid):
+        raise HTTPException(422, "No documents are waiting. Add files, or read Confluence and Jira first.")
+    enqueue(pid, "wiki", "wiki")
+    audit(u, "started a wiki build", p.name)
+    return {}
+
+
 @app.get("/api/projects/{pid}/wiki")
 def get_wiki(pid: int, _: User = Depends(user)):
+    p = one(pid)
     with session() as s:
         src = s.scalars(select(Source).where(Source.project_id == pid).order_by(Source.id.desc())).all()
-    return {"pages": [{"id": p.id, "slug": p.slug, "title": p.title, "body": p.body, "rules": p.rules, "sources": p.source_ids, "locked": p.locked, "at": p.updated_at} for p in wiki.all_pages(pid).values()],
+    return {"build": wiki_state(p), "pages": [{"id": p.id, "slug": p.slug, "title": p.title, "body": p.body, "rules": p.rules, "sources": p.source_ids, "locked": p.locked, "at": p.updated_at} for p in wiki.all_pages(pid).values()],
             "sources": [{"id": x.id, "kind": x.kind, "title": x.title, "url": x.url if x.url.startswith("http") else "", "status": x.status, "size": len(x.text), "at": x.updated_at} for x in src]}
 
 
@@ -533,8 +556,6 @@ async def upload(pid: int, file: UploadFile, u: User = Depends(admin)):
     except Exception as e:  # damaged files fail in many ways inside the parsers
         raise HTTPException(422, f"Could not read {file.filename}: {e}"[:300]) from None
     sid, fresh = wiki.add_source(pid, doc)
-    if fresh:
-        enqueue(pid, "ingest", "ingest")
     audit(u, "added document", f"{p.name}: {doc.title}")
     return {"id": sid, "new": fresh}
 

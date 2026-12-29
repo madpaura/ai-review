@@ -112,6 +112,7 @@ class Knowledge(Strict):
     jira_url: str = Field("", description="e.g. https://example.atlassian.net")
     jira_jql: str = Field("", description="Issues to add to the wiki, e.g. project = FW AND labels = design")
     max_documents: int = Field(300, ge=1, le=5000)
+    update: Literal["off", "weekly", "monthly"] = Field("weekly", description="How often the wiki reads Confluence and Jira again and takes in what changed. Starts after the first build, which you start on the Wiki page.")
 
 
 class Prompts(Strict):

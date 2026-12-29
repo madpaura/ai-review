@@ -9,12 +9,12 @@ import hashlib
 import re
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .. import prompts
 from ..db import Source, WikiPage, now, session
-from ..llm import LLM, LLMUnavailable
-from .graph import BM25, Graph
+from ..llm import LLM
+from .graph import BM25
 from .sources import Doc
 
 CHUNK = 60_000
@@ -50,29 +50,53 @@ def add_source(project_id: int, doc: Doc) -> tuple[int, bool]:
         return row.id, True
 
 
-def compile_source(llm: LLM, source_id: int) -> int:
-    """Merge one document into the wiki. Without a model, the document becomes a page as it is."""
+def compile_source(llm: LLM, source_id: int) -> None:
+    """Merge one document into the wiki. If the model is not available this raises, and the document keeps waiting."""
     with session() as s:
         src = s.get(Source, source_id)
-        if not src:
-            return 0
-        pid = src.project_id
-    written = 0
-    try:
-        for start in range(0, len(src.text), CHUNK):
-            part = src.text[start:start + CHUNK]
-            pages = all_pages(pid)
-            near = [pages[i] for i, _ in BM25({i: f"{p.title} {p.body}" for i, p in pages.items()}).search(src.title + " " + part[:8000], 5)] if pages else []
-            listing = "\n".join(f"- {p.slug}: {p.title}{' (locked)' if p.locked else ''}" for p in pages.values()) or "(none yet)"
-            close = "\n\n".join(f'<page slug="{p.slug}">\n{p.body}\nRules: {p.rules}\n</page>' for p in near) or "(none)"
-            got = llm.run("wiki", prompts.system(llm.cfg.prompts, "wiki"), f"Existing pages:\n{listing}\n\nClosest pages:\n{close}\n\n<document title={src.title!r} kind={src.kind!r}>\n{part}\n</document>",
-                          Pages, effort="medium")
-            written += sum(save(pid, p, source_id) for p in got.pages)
-    except LLMUnavailable:
-        written += save(pid, Page(slug=slugify(f"{src.kind}-{src.title}"), title=src.title, body=src.text, rules=[]), source_id)
+    if not src:
+        return
+    pid = src.project_id
+    for start in range(0, len(src.text), CHUNK):
+        part = src.text[start:start + CHUNK]
+        pages = all_pages(pid)
+        near = {i for i, _ in BM25({i: f"{p.title} {p.body}" for i, p in pages.items()}).search(src.title + " " + part[:8000], 5)} if pages else set()
+        near |= {i for i, p in pages.items() if source_id in p.source_ids}  # what an earlier version of this document went into
+        got = merge(llm, src, part, pages, near)
+        shown = {pages[i].slug for i in near}
+        unseen = {i for i, p in pages.items() if p.slug in {slugify(x.slug) for x in got} - shown}
+        if unseen:  # it wants to replace a page it has not read: show it first, or its facts would be lost
+            near |= unseen
+            got = merge(llm, src, part, pages, near)
+        there = {p.slug for i, p in pages.items() if i not in near}
+        for page in got:
+            if slugify(page.slug) not in there:
+                save(pid, page, source_id)
     with session() as s:
-        s.get(Source, source_id).status = "compiled"
-    return written
+        row = s.get(Source, source_id)
+        if row and row.digest == src.digest:  # else a newer version came in meanwhile
+            row.status = "compiled"
+
+
+def merge(llm: LLM, src: Source, part: str, pages: dict[int, WikiPage], near: set[int]) -> list[Page]:
+    listing = "\n".join(f"- {p.slug}: {p.title}{' (locked)' if p.locked else ''}" for p in pages.values()) or "(none yet)"
+    close = "\n\n".join(f'<page slug="{pages[i].slug}"{" from-this-document=yes" if src.id in pages[i].source_ids else ""}>\n{pages[i].body}\nRules: {pages[i].rules}\n</page>' for i in sorted(near)) or "(none)"
+    old = any(src.id in pages[i].source_ids for i in near)
+    return llm.run("wiki", prompts.system(llm.cfg.prompts, "wiki"), f"Existing pages:\n{listing}\n\nClosest pages:\n{close}\n\n<document title={src.title!r} kind={src.kind!r}>\n{part}\n</document>"
+                   + ("\n\nThis is a new version of a document that is already in the wiki. Replace the facts that it changes." if old else ""), Pages, effort="medium").pages
+
+
+def waiting(project_id: int) -> list[int]:
+    """Lengths of the documents that are not in the wiki yet."""
+    with session() as s:
+        return list(s.scalars(select(func.length(Source.text)).where(Source.project_id == project_id, Source.status != "compiled")))
+
+
+def estimate(sizes: list[int]) -> tuple[int, int]:
+    """Rough input and output tokens for reading documents of these lengths: the text, the pages sent along, and the pages written."""
+    parts = sum(-(-n // CHUNK) for n in sizes)
+    text = sum(sizes) // 4
+    return text + parts * 6000, text // 4 + parts * 3000
 
 
 def save(project_id: int, p: Page, source_id: int | None) -> bool:
@@ -103,28 +127,8 @@ def search(project_id: int, query: str, symbols: set[str] = frozenset(), limit: 
     pages = all_pages(project_id)
     score = dict(BM25({i: f"{p.title} {p.title} {p.body} {' '.join(p.rules)}" for i, p in pages.items()}).search(query, 30)) if pages else {}
     for i, p in pages.items():
-        if p.slug == "code-map":
-            continue  # it names every main symbol, which says nothing about this change
         named = set(re.findall(r"\w+", f"{p.title} {p.body} {' '.join(p.rules)}"))
         extra = 4 * len([n for n in symbols if len(n) > 3 and n in named]) + min(1.5 * len([n for n in near - symbols if len(n) > 3 and n in named]), 6)
         if extra:
             score[i] = score.get(i, 0) + extra
     return [pages[i] for i, _ in sorted(score.items(), key=lambda t: -t[1])[:limit]]
-
-
-class CodeMap(BaseModel):
-    body: str = Field(description="Markdown. One short section per group: what it does and how it relates to the others.")
-
-
-def write_code_map(llm: LLM, project_id: int) -> None:
-    """One page that describes the clusters found in the code graph."""
-    groups = Graph(project_id).groups()
-    if not groups:
-        return
-    facts = "\n".join(f"Group {g['id'] + 1} ({g['size']} items)\n  files: {', '.join(g['files'])}\n  main symbols: {', '.join(g['symbols'])}" for g in groups)
-    try:
-        body = llm.run("wiki", "You describe the structure of a codebase for reviewers. Use only the facts given; say when a purpose is a guess from names.",
-                       f"Clusters of the code graph:\n{facts}", CodeMap, effort="medium").body
-    except LLMUnavailable:
-        body = "\n\n".join(f"## Group {g['id'] + 1}\n\nFiles: {', '.join(f'`{f}`' for f in g['files'])}\n\nMain symbols: {', '.join(f'`{n}`' for n in g['symbols'])}" for g in groups)
-    save(project_id, Page(slug="code-map", title="Code map", body=body, rules=[]), None)
