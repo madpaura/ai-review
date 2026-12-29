@@ -176,7 +176,7 @@ class ProjectSettings(Strict):
     prompts: Prompts = Field(default_factory=Prompts)
     custom: list[Custom] = Field(default_factory=list, description="Any other tool that writes SARIF.")
     api_url: str = Field("", description="API address for GitHub Enterprise or Bitbucket Data Center.")
-    monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit. Models outside Claude need their prices under Settings.")
+    monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit. Models outside Claude need their prices under Server settings.")
 
 
 def split_logins(held: dict) -> dict:

@@ -74,7 +74,7 @@ def command(text: str, ev: Event, project_id: int, row: PullRequest, finding: Fi
             if not rest:
                 return "Tell me what to remember after the word, for example `remember we return error codes, never abort`."
             s.add(Learning(project_id=project_id, text=rest[:2000], author=ev.author))
-            return "I will keep that in mind for this project. You can edit it in the dashboard under Preferences."
+            return "I will keep that in mind for this project. You can edit it in the dashboard under Team preferences."
         if not finding:
             return f"Use `{verb}` as a reply inside the finding's thread, so I know which one you mean."
         f = s.get(FindingRow, finding.id)

@@ -84,7 +84,7 @@ def explain(e: BaseException | str) -> tuple[str, str]:
     if "unsupported_protocol" in t or "unsupported protocol" in t or "protocol version" in t:
         return "old", "The server only offers an old version of TLS that is no longer safe. It needs TLS 1.2 or newer."
     if "unable to get" in t or "self-signed" in t or "self signed" in t or "certificate verify failed" in t or "certificate verification failed" in t or "certificate problem" in t:
-        return "unknown", "The server's certificate comes from an authority that ai-review does not know, such as your company's own. Add it under Settings, Certificates."
+        return "unknown", "The server's certificate comes from an authority that ai-review does not know, such as your company's own. Add it under Server settings, Certificates."
     return "other", "The secure connection failed."
 
 

@@ -93,7 +93,7 @@ def check(c, url, **kw):
 def test_private_authority(c, serve, ca, provider):
     url = serve(issue("llm", ca, san=LOCAL))
     r = check(c, url, provider=provider)
-    assert not r["ok"] and r["tls"] == "unknown" and "Settings, Certificates" in r["message"]
+    assert not r["ok"] and r["tls"] == "unknown" and "Server settings, Certificates" in r["message"]
     assert c.post("/api/certificates", json={"pem": net.to_pem(ca[0])}).status_code == 200
     r = check(c, url, provider=provider)
     if provider == "compatible":
