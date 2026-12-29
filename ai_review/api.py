@@ -3,22 +3,25 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets as pysecrets
 import threading
 import time
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from . import db, metrics
+from . import db, metrics, prompts
 from .chat import event_payload
 from .config import settings
 from .db import (
@@ -33,17 +36,20 @@ from .db import (
     Project,
     PullRequest,
     Run,
+    ServerSettings,
     Source,
     User,
     WikiPage,
     now,
     session,
 )
+from .gitops import GitError, default_branch
 from .jobs import enqueue
 from .knowledge import sources, wiki
 from .knowledge.graph import Graph
+from .llm import LLM, LLMUnavailable, server
 from .providers import PROVIDERS, ProviderError, connect, is_ours
-from .schema import SECRET_NAMES, ProjectSettings
+from .schema import SECRET_NAMES, LlmServer, ProjectSettings, Prompts
 from .security import check_password, hash_password, seal, token_hash, unseal, verify_signature
 
 log = logging.getLogger(__name__)
@@ -264,6 +270,38 @@ def audit_log(_: User = Depends(admin)):
         return [{"actor": a.actor, "action": a.action, "target": a.target, "at": a.created_at} for a in s.scalars(select(Audit).order_by(Audit.id.desc()).limit(200))]
 
 
+# ---- the model connection ---------------------------------------------------------------------
+
+class LlmIn(BaseModel):
+    settings: LlmServer
+    key: str | None = Field("", max_length=1000)  # empty keeps the saved one; null removes it
+
+
+@app.get("/api/llm")
+def get_llm(_: User = Depends(admin)):
+    cfg, key = server()
+    return {"settings": cfg.model_dump(), "schema": LlmServer.model_json_schema(), "key": "saved" if key else "environment" if os.environ.get("ANTHROPIC_API_KEY") else "", "default_model": settings.default_model}
+
+
+@app.put("/api/llm")
+def save_llm(data: LlmIn, u: User = Depends(admin)):
+    if data.settings.base_url and not re.match(r"https?://[^/\s]+", data.settings.base_url):
+        raise HTTPException(422, f"{data.settings.base_url} is not a web address")
+    with session() as s:
+        row = s.get(ServerSettings, 1) or ServerSettings(id=1, llm_key="")
+        row.llm = data.settings.model_dump()
+        if data.key != "":
+            row.llm_key = seal({"key": data.key.strip()}) if data.key else ""
+        s.add(row)
+    audit(u, "changed the model connection", "key changed" if data.key != "" else "")
+    return {}
+
+
+@app.post("/api/llm/test")
+def test_llm(_: User = Depends(admin)):
+    return attempt("AI model", lambda: f"Connected. {LLM(0, ProjectSettings()).probe()} answered.")
+
+
 # ---- projects --------------------------------------------------------------------------------
 
 class ProjectIn(BaseModel):
@@ -304,14 +342,14 @@ def view(p: Project) -> dict:
 
 @app.get("/api/schema")
 def schema(_: User = Depends(user)):
-    return {"settings": ProjectSettings.model_json_schema(), "secrets": SECRET_NAMES, "default_model": settings.default_model, "default_image": settings.default_image}
+    return {"settings": ProjectSettings.model_json_schema(), "secrets": SECRET_NAMES, "prompts": prompts.DEFAULTS, "default_model": server()[0].model or settings.default_model, "default_image": settings.default_image}
 
 
 @app.get("/api/projects")
 def projects(_: User = Depends(user)):
     with session() as s:
         rows = s.scalars(select(Project).order_by(Project.name)).all()
-        last = {r.project_id: r for r in s.scalars(select(Run).where(Run.id.in_(select(func.max(Run.id)).group_by(Run.project_id))))}
+        last = {r.project_id: r for r in s.scalars(select(Run).where(Run.id.in_(select(func.max(Run.id)).where(Run.status != "trial").group_by(Run.project_id))))}
     return [{"id": p.id, "name": p.name, "slug": p.slug, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "indexed": bool(p.graph_sha),
              "last": {"id": r.id, "status": r.status, "verdict": r.verdict, "at": r.created_at} if (r := last.get(p.id)) else None} for p in rows]
 
@@ -368,24 +406,40 @@ def drop_project(pid: int, u: User = Depends(admin)):
 
 @app.post("/api/projects/{pid}/test")
 def test_project(pid: int, _: User = Depends(admin)):
+    """Try every connection this project uses, with the saved settings."""
     p = one(pid)
-    from .gitops import GitError, default_branch
+    cfg, held = ProjectSettings.model_validate(p.settings), unseal(p.secrets)
+    docs = sources.Atlassian(cfg.knowledge, held)
+    steps = {"Git host": lambda: f"Connected. The default branch is {default_branch(connect(p.provider, p.repo, held, cfg.api_url))}.",
+             "AI model": (lambda: f"Connected. {LLM(pid, cfg).probe()} answered.") if cfg.review.ai else None,
+             "Confluence": docs.check_confluence if cfg.knowledge.confluence_url else None,
+             "Jira": docs.check_jira if cfg.knowledge.jira_url else None}
+    with ThreadPoolExecutor(4) as pool:
+        return list(pool.map(lambda kv: attempt(*kv), steps.items()))
+
+
+def attempt(name: str, step) -> dict:
+    if not step:
+        return {"name": name, "ok": None, "message": "Not set up."}
     try:
-        host = connect(p.provider, p.repo, unseal(p.secrets), ProjectSettings.model_validate(p.settings).api_url)
-        return {"ok": True, "message": f"Connected. The default branch is {default_branch(host)}."}
-    except (ProviderError, GitError, ValueError, OSError) as e:
-        return {"ok": False, "message": str(e)[:400]}
+        return {"name": name, "ok": True, "message": step()}
+    except (ProviderError, GitError, LLMUnavailable, httpx.HTTPError, httpx.InvalidURL, RuntimeError, ValueError, KeyError, OSError) as e:
+        return {"name": name, "ok": False, "message": (str(e) or type(e).__name__)[:400]}
 
 
 class ReviewIn(BaseModel):
     number: int = Field(ge=1)
+    trial: Prompts | None = None  # prompts to try without posting anything
 
 
 @app.post("/api/projects/{pid}/review")
 def start_review(pid: int, data: ReviewIn, u: User = Depends(admin)):
     p = one(pid)
-    enqueue(pid, "review", f"pr-{data.number}", {"number": data.number, "forced": True})
-    audit(u, "started a review", f"{p.name} #{data.number}")
+    if data.trial:
+        enqueue(pid, "review", f"trial-{data.number}", {"number": data.number, "trial": data.trial.model_dump()})
+    else:
+        enqueue(pid, "review", f"pr-{data.number}", {"number": data.number, "forced": True})
+    audit(u, "tried prompts" if data.trial else "started a review", f"{p.name} #{data.number}")
     return {}
 
 
@@ -409,7 +463,7 @@ def runs(project: int | None = None, _: User = Depends(user)):
         failed = s.scalars(select(Job).where(Job.status == "failed").order_by(Job.id.desc()).limit(5)).all()
     return {"waiting": waiting, "failed": [{"kind": j.kind, "error": j.error, "at": j.created_at} for j in failed],
             "runs": [{"id": r.id, "project": name, "number": pr.number, "title": pr.title, "author": pr.author, "status": r.status, "verdict": r.verdict,
-                      "at": r.created_at, "seconds": r.metrics.get("seconds"), "open": r.metrics.get("open")} for r, pr, name in rows]}
+                      "at": r.created_at, "trial": bool(r.summary.get("trial")), "seconds": r.metrics.get("seconds"), "open": r.metrics.get("open")} for r, pr, name in rows]}
 
 
 @app.get("/api/runs/{rid}")
@@ -419,10 +473,13 @@ def run_detail(rid: int, _: User = Depends(user)):
         if not r:
             raise HTTPException(404, "No such run.")
         pr, p = s.get(PullRequest, r.pr_id), s.get(Project, r.project_id)
-        found = s.scalars(select(FindingRow).where(FindingRow.pr_id == r.pr_id).order_by(FindingRow.id)).all()
+        rows = s.scalars(select(FindingRow).where(FindingRow.pr_id == r.pr_id).order_by(FindingRow.id)).all()
+    trial = bool(r.summary.get("trial"))
+    keys = ("id", "tool", "rule", "category", "severity", "path", "line", "end_line", "message", "fix", "suggestion", "status")
+    found = [{"status": "open", **{k: f.get(k) for k in keys if k not in ("id", "status")}} for f in r.summary.get("findings", [])] if trial else [{k: getattr(f, k) for k in keys} for f in rows]
     return {"id": r.id, "project": p.name, "project_id": p.id, "number": pr.number, "title": pr.title, "url": pr.url if pr.url.startswith(("https://", "http://")) else "", "author": pr.author, "sha": r.head_sha, "status": r.status,
-            "verdict": r.verdict, "summary": r.summary, "tools": r.tools, "metrics": r.metrics, "error": r.error, "at": r.created_at,
-            "findings": [{k: getattr(f, k) for k in ("id", "tool", "rule", "category", "severity", "path", "line", "end_line", "message", "fix", "suggestion", "status")} for f in found]}
+            "verdict": r.verdict, "summary": {k: v for k, v in r.summary.items() if k != "findings"}, "trial": trial, "tools": r.tools, "metrics": r.metrics, "error": r.error, "at": r.created_at,
+            "findings": found}
 
 
 class FindingPatch(BaseModel):

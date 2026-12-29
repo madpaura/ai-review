@@ -5,6 +5,7 @@ import io
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from urllib.parse import quote
 
 import httpx
 from bs4 import BeautifulSoup
@@ -70,16 +71,41 @@ class Atlassian:
 
     def __init__(self, cfg: Knowledge, secrets: dict):
         self.cfg = cfg
-        mail, token = secrets.get("atlassian_email"), secrets.get("atlassian_token", "")
-        self.http = httpx.Client(timeout=30, headers={"Accept": "application/json"})
-        if token:
-            self.http.headers["Authorization"] = basic(mail, token) if mail else f"Bearer {token}"
+        self.http = self.client(secrets.get("atlassian_email"), secrets.get("atlassian_token"))
+        own = secrets.get("jira_token")
+        self.jira_http = self.client(secrets.get("jira_email"), own) if own else self.http
 
-    def get(self, url: str, **params) -> dict:
-        r = self.http.get(url, params=params or None)
-        if r.status_code >= 400:
+    @staticmethod
+    def client(mail: str | None, token: str | None) -> httpx.Client:
+        auth = {"Authorization": basic(mail, token) if mail else f"Bearer {token}"} if token else {}
+        return httpx.Client(timeout=30, headers={"Accept": "application/json", **auth})
+
+    def get(self, url: str, http: httpx.Client | None = None, **params) -> dict:
+        r = (http or self.http).get(url, params=params or None)
+        if r.status_code >= 300:  # a redirect here leads to a sign-in page
             raise RuntimeError(f"{url.split('?')[0]} returned {r.status_code}: {r.text[:200]}")
         return r.json()
+
+    def check_confluence(self) -> str:
+        base = self.cfg.confluence_url.rstrip("/")
+        if not self.cfg.confluence_spaces:
+            raise RuntimeError("no spaces are listed, so nothing would be read")
+        for key in self.cfg.confluence_spaces:
+            if httpx.URL(base).host.endswith(".atlassian.net"):
+                if not self.get(f"{base}/api/v2/spaces", keys=key)["results"]:
+                    raise RuntimeError(f"space {key} was not found, or this login cannot see it")
+            else:
+                self.get(f"{base}/rest/api/space/{quote(key, safe='')}")
+        return f"Connected. Can read {', '.join(self.cfg.confluence_spaces)}."
+
+    def check_jira(self) -> str:
+        base = self.cfg.jira_url.rstrip("/")
+        who = self.get(f"{base}/rest/api/2/myself", self.jira_http).get("displayName", "this account")
+        if not self.cfg.jira_jql:
+            return f"Connected as {who}. Linked tickets are read. No query is set, so no issues go into the wiki."
+        path = "search/jql" if httpx.URL(base).host.endswith(".atlassian.net") else "search"
+        found = self.get(f"{base}/rest/api/2/{path}", self.jira_http, jql=self.cfg.jira_jql, fields="summary", maxResults=1)["issues"]
+        return f"Connected as {who}. The query {'works' if found else 'is valid but finds no issues'}."
 
     def confluence(self) -> list[Doc]:
         base, out = self.cfg.confluence_url.rstrip("/"), []
@@ -115,14 +141,14 @@ class Atlassian:
         if httpx.URL(base).host.endswith(".atlassian.net"):
             token = None
             while len(out) < self.cfg.max_documents:
-                d = self.get(f"{base}/rest/api/2/search/jql", **ask, **({"nextPageToken": token} if token else {}))
+                d = self.get(f"{base}/rest/api/2/search/jql", self.jira_http, **ask, **({"nextPageToken": token} if token else {}))
                 out += [self._issue(i) for i in d["issues"]]
                 token = d.get("nextPageToken")
                 if not token:
                     break
         else:
             while len(out) < self.cfg.max_documents:
-                d = self.get(f"{base}/rest/api/2/search", **ask, startAt=len(out))
+                d = self.get(f"{base}/rest/api/2/search", self.jira_http, **ask, startAt=len(out))
                 out += [self._issue(i) for i in d["issues"]]
                 if not d["issues"] or len(out) >= d.get("total", 0):
                     break
@@ -131,5 +157,5 @@ class Atlassian:
     def ticket(self, key: str) -> Doc | None:
         if not self.cfg.jira_url or not TICKET.fullmatch(key):
             return None
-        r = self.http.get(f"{self.cfg.jira_url.rstrip('/')}/rest/api/2/issue/{key}", params={"fields": "summary,description,status"})
+        r = self.jira_http.get(f"{self.cfg.jira_url.rstrip('/')}/rest/api/2/issue/{key}", params={"fields": "summary,description,status"})
         return self._issue(r.json()) if r.status_code == 200 else None

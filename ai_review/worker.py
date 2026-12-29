@@ -15,8 +15,8 @@ from .llm import LLM
 log = logging.getLogger(__name__)
 
 
-def do_review(project_id: int, number: int, forced: bool = False) -> None:
-    pipeline.review_pr(project_id, number, forced)
+def do_review(project_id: int, number: int, forced: bool = False, trial: dict | None = None) -> None:
+    pipeline.review_pr(project_id, number, forced, trial)
 
 
 def do_index(project_id: int) -> None:

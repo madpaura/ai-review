@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from . import extras, gitops, render, review, sandbox
+from . import extras, gitops, prompts, render, review, sandbox
 from .config import settings
 from .db import FindingRow, Learning, Project, PullRequest, Run, WikiPage, now, session
 from .knowledge import graph as kg
@@ -21,7 +21,7 @@ from .knowledge import wiki
 from .knowledge.sources import TICKET, Atlassian
 from .llm import LLM, LLMUnavailable
 from .providers import PR, Inline, Provider, connect
-from .schema import ProjectSettings, rank
+from .schema import ProjectSettings, Prompts, rank
 from .security import unseal
 
 log = logging.getLogger(__name__)
@@ -64,17 +64,20 @@ def upsert_pr(project_id: int, pr: PR) -> PullRequest:
         return row
 
 
-def review_pr(project_id: int, number: int, forced: bool = False) -> int | None:
+def review_pr(project_id: int, number: int, forced: bool = False, trial: dict | None = None) -> int | None:
+    """`trial` holds prompts to try: the result is only shown in the dashboard, and nothing is posted or remembered."""
     p, cfg, secrets, host = open_project(project_id)
+    if trial is not None:
+        cfg.prompts, cfg.gate.enabled, forced = Prompts.model_validate(trial), False, True
     pr = host.get_pr(number)
     row = upsert_pr(project_id, pr)
-    if pr.state != "open" or (not forced and (row.paused or (pr.draft and not cfg.review.drafts))):
+    if (pr.state != "open" and trial is None) or (not forced and (row.paused or (pr.draft and not cfg.review.drafts))):
         return None
     with session() as s:
         done = s.scalar(select(Run.id).where(Run.pr_id == row.id, Run.head_sha == pr.head_sha, Run.status == "done"))
         if done and not forced:
             return None  # e.g. only the title was edited
-        run = Run(project_id=project_id, pr_id=row.id, head_sha=pr.head_sha)
+        run = Run(project_id=project_id, pr_id=row.id, head_sha=pr.head_sha, summary={"trial": True} if trial is not None else {})
         s.add(run)
         s.flush()
     link = f"{settings.public_url}/#/runs/{run.id}"
@@ -82,7 +85,7 @@ def review_pr(project_id: int, number: int, forced: bool = False) -> int | None:
         host.status(pr.head_sha, "pending", "Review in progress", link)
     work = settings.data_dir / "work" / str(run.id)
     try:
-        Reviewer(p, cfg, secrets, host, pr, row, run.id, work).go()
+        Reviewer(p, cfg, secrets, host, pr, row, run.id, work).go(trial is not None)
         return run.id
     except Exception as e:
         log.exception("run %s failed", run.id)
@@ -107,7 +110,7 @@ class Reviewer:
         self.unsure: set[str] = set()  # tools that did not
 
     # -- the steps
-    def go(self) -> None:
+    def go(self, trial: bool = False) -> None:
         t0 = time.time()
         pid = self.project.id
         with repo_lock(pid):
@@ -144,6 +147,8 @@ class Reviewer:
             f["fingerprint"] = self.fingerprint(f)
 
         found += self.ai(graph, touched, impact, tickets, found)
+        if trial:
+            return self.keep_trial(found, t0)
         fixed = self.store(found)
         self.publish(fixed, t0)
 
@@ -223,7 +228,7 @@ class Reviewer:
         try:
             llm.check()
             prompt = review.build_prompt(self.pr, self.diffs, skipped, touched, impact, graph, pages, docs, self.learnings, found, earlier, self.cfg, self.metrics)
-            got: review.Review = llm.run("review", review.SYSTEM, prompt, review.Review, kit)
+            got: review.Review = llm.run("review", prompts.system(self.cfg.prompts, "review"), prompt, review.Review, kit)
             good = [f for f in got.findings if f.path in self.added]
             kept = review.verify(llm, good, self.diffs, kit) if good and self.cfg.review.verify else good
         except LLMUnavailable as e:
@@ -255,6 +260,14 @@ class Reviewer:
             row["fingerprint"] = self.fingerprint(row)
             out.append(row)
         return out
+
+    def keep_trial(self, found: list[dict], t0: float) -> None:
+        verdict = "fail" if self.metrics.get("incomplete") or any(rank(f["severity"]) >= rank(self.cfg.gate.fail_on) for f in found) else "pass"
+        self.metrics["seconds"] = round(time.time() - t0, 1)
+        with session() as s:
+            r = s.get(Run, self.run_id)
+            r.status, r.verdict, r.base_sha, r.tools, r.metrics, r.finished_at = "trial", verdict, self.base_sha, self.tools, self.metrics, now()
+            r.summary = {**self.data, "notes": self.notes, "trial": True, "findings": found}
 
     def store(self, found: list[dict]) -> list[FindingRow]:
         """Match with earlier runs. Returns the findings this version fixes."""

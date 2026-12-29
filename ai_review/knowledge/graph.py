@@ -201,10 +201,10 @@ class Graph:
         self._bm: BM25 | None = None
 
     def callers(self, node_id: int) -> list[Node]:
-        return [self.nodes[a] for a, k in self.into[node_id] if k in ("calls", "uses")]
+        return sorted([self.nodes[a] for a, k in self.into[node_id] if k in ("calls", "uses")], key=lambda n: (n.path, n.line))
 
     def callees(self, node_id: int) -> list[Node]:
-        return [self.nodes[b] for b, k in self.out[node_id] if k in ("calls", "uses")]
+        return sorted([self.nodes[b] for b, k in self.out[node_id] if k in ("calls", "uses")], key=lambda n: (n.path, n.line))
 
     def impact(self, touched: list[Touched], changed: set[str]) -> list[dict]:
         """Callers in files this change does not touch, for symbols whose signature changed or that are gone."""

@@ -53,6 +53,10 @@ with TestClient(api.app, headers={"X-AI-Review": "1"}) as c:
 
 (root / "comments.json").write_text(json.dumps(fake.calls, indent=1))
 print(f"\nDashboard: http://localhost:{PORT}  name: admin  password: demo-password\nComments the pull request received: {root / 'comments.json'}\n", flush=True)
+import threading  # noqa: E402
+
 import uvicorn  # noqa: E402
+
+threading.Thread(target=worker.main, daemon=True).start()  # so buttons in the dashboard work too
 
 uvicorn.run(api.app, host="127.0.0.1", port=PORT, log_level="warning")

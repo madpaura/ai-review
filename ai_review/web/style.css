@@ -54,7 +54,8 @@ input, select, textarea { font: inherit; color: var(--ink); background: var(--su
 input[type=checkbox] { width: 17px; height: 17px; margin: 3px 0 0; }
 textarea { min-height: 76px; resize: vertical; }
 textarea.code, code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
-textarea.tall { min-height: 380px; }
+textarea.tall { min-height: 380px; } textarea.prompt { min-height: 220px; }
+.bar.tight { margin: 4px 0 0; justify-content: space-between; } div.f > button.link { margin-top: 3px; }
 label.f { display: block; }
 label.f > span { display: block; font-size: 13px; color: var(--ink2); margin-bottom: 3px; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px 24px; align-items: start; }

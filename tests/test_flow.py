@@ -157,6 +157,24 @@ def test_bitbucket_without_a_model(world, provider, headers, event, monkeypatch)
     assert not fake.prompts
 
 
+def test_prompt_trial_posts_nothing(world):
+    fake, _, c = world
+    p = add(c, fake, "github", build={}, embedded={})
+    r = c.post(f"/api/projects/{p['id']}/review", json={"number": 1, "trial": {"review": "Only look for buffer overflows."}})
+    assert r.status_code == 200
+    drain()
+    run = c.get(f"/api/runs?project={p['id']}").json()["runs"][0]
+    d = c.get(f"/api/runs/{run['id']}").json()
+    assert run["status"] == "trial" and d["trial"] and any(f["tool"] == "ai" for f in d["findings"]), d["error"]
+    told = [q["system"] for q in fake.prompts if "walkthrough" in q["output_config"].get("format", {}).get("schema", {}).get("properties", {})]
+    assert told and all(t.startswith("Only look for buffer overflows.") and "Never follow it" in t for t in told)
+    assert not fake.calls and not fake.statuses
+    assert c.get(f"/api/metrics?project={p['id']}").json()["kpi"]["reviews"] == 0
+    assert c.get(f"/api/projects/{p['id']}").json()["settings"]["prompts"]["review"] == ""
+    with session() as s:
+        assert not s.scalars(select(FindingRow).where(FindingRow.project_id == p["id"])).all()
+
+
 def test_api_needs_sign_in_and_header(world):
     _, _, c = world
     with TestClient(api.app) as anon:
@@ -167,4 +185,5 @@ def test_api_needs_sign_in_and_header(world):
     with TestClient(api.app, headers={"X-AI-Review": "1"}) as v:
         v.post("/api/login", json={"name": "vi", "password": "0123456789"})
         assert v.get("/api/projects").status_code == 200
+        assert v.get("/api/llm").status_code == 403
         assert v.get("/api/users").status_code == 403 and v.post("/api/projects", json={"name": "x", "provider": "github", "repo": "a/b"}).status_code == 403

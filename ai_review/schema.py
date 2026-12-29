@@ -114,6 +114,22 @@ class Knowledge(Strict):
     max_documents: int = Field(300, ge=1, le=5000)
 
 
+class Prompts(Strict):
+    """Empty means the built-in text from prompts.py."""
+    review: str = Field("", max_length=20000, description="Finds the defects. Decides what is worth reporting and how severe it is.")
+    verify: str = Field("", max_length=20000, description="The second pass, which tries to disprove each finding before it is posted.")
+    chat: str = Field("", max_length=20000, description="Answers questions in pull request comments.")
+    wiki: str = Field("", max_length=20000, description="Turns documents, Confluence pages and Jira issues into wiki pages.")
+
+
+class LlmServer(Strict):
+    """One model connection for the whole installation, set on the Settings page."""
+    model: str = Field("", description="Model id that projects use unless they name their own.")
+    base_url: str = Field("", description="Only for a gateway that speaks the Claude Messages API. Empty uses api.anthropic.com.")
+    key_type: Literal["bearer", "x_api_key"] = Field("bearer", description="Change this only if your gateway asks for the x-api-key header.")
+    fallback: bool = Field(True, description="If the model declines a request, let another Claude model answer. Turn off if your gateway rejects it.")
+
+
 class ProjectSettings(Strict):
     review: Review = Field(default_factory=Review)
     gate: Gate = Field(default_factory=Gate)
@@ -122,6 +138,7 @@ class ProjectSettings(Strict):
     embedded: Embedded = Field(default_factory=Embedded)
     knowledge: Knowledge = Field(default_factory=Knowledge)
     sandbox: Sandbox = Field(default_factory=Sandbox)
+    prompts: Prompts = Field(default_factory=Prompts)
     custom: list[Custom] = Field(default_factory=list, description="Any other tool that writes SARIF.")
     api_url: str = Field("", description="API address for GitHub Enterprise or Bitbucket Data Center.")
     monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit.")
@@ -133,6 +150,8 @@ SECRET_NAMES = {
     "app_id": "GitHub App id (instead of a token)",
     "app_private_key": "GitHub App private key (PEM)",
     "webhook_secret": "Webhook secret",
-    "atlassian_email": "Confluence and Jira email",
+    "atlassian_email": "Confluence and Jira email (leave empty for a Data Center token)",
     "atlassian_token": "Confluence and Jira API token",
+    "jira_email": "Jira email, only if Jira has its own login",
+    "jira_token": "Jira API token, only if Jira has its own login",
 }

@@ -11,8 +11,9 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 
 from .config import settings
-from .db import Usage, now, session
-from .schema import ProjectSettings
+from .db import ServerSettings, Usage, now, session
+from .schema import LlmServer, ProjectSettings
+from .security import unseal
 
 log = logging.getLogger(__name__)
 
@@ -46,16 +47,27 @@ def month_spend(project_id: int) -> float:
         return s.scalar(select(func.coalesce(func.sum(Usage.cost_usd), 0.0)).where(Usage.project_id == project_id, Usage.created_at >= start)) or 0.0
 
 
+def server() -> tuple[LlmServer, str]:
+    """The connection saved in the dashboard. Whatever is empty there comes from the environment."""
+    with session() as s:
+        row = s.get(ServerSettings, 1)
+    return (LlmServer.model_validate(row.llm), unseal(row.llm_key).get("key", "")) if row else (LlmServer(), "")
+
+
 class LLM:
     def __init__(self, project_id: int, cfg: ProjectSettings):
         self.project_id, self.cfg = project_id, cfg
-        self.model = cfg.review.model or settings.default_model
+        self.server, self.key = server()
+        self.model = cfg.review.model or self.server.model or settings.default_model
         self._client: anthropic.Anthropic | None = None
 
     def client(self) -> anthropic.Anthropic:
         if not self._client:
             try:
-                self._client = anthropic.Anthropic(max_retries=4)
+                own = {"api_key": self.key} if self.key else {}  # without it the SDK looks in the environment
+                if self.key and self.server.key_type == "x_api_key":
+                    own["default_headers"] = {"X-Api-Key": self.key, "Authorization": anthropic.Omit()}
+                self._client = anthropic.Anthropic(max_retries=4, base_url=self.server.base_url or None, **own)
             except anthropic.AnthropicError as e:
                 raise LLMUnavailable(f"no model credentials: {e}") from None
         return self._client
@@ -66,6 +78,11 @@ class LLM:
         limit = self.cfg.monthly_budget_usd
         if limit and month_spend(self.project_id) >= limit:
             raise LLMUnavailable(f"the monthly budget of ${limit:g} is used up")
+
+    def probe(self) -> str:
+        """One small request, made the way reviews make theirs. Returns the model that answered."""
+        self._client = self.client().with_options(max_retries=1, timeout=40)
+        return self._send("This is a connection test.", [{"role": "user", "content": "Reply with OK."}], {"effort": "low"}, [], 2000).model
 
     def run(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None = None, tools: list[Tool] = (), max_turns: int = 16, effort: str = ""):
         """Let the model work, using read-only tools if given, and return its text or a validated `schema` object."""
@@ -100,11 +117,11 @@ class LLM:
             redo += 1  # the same request can succeed the second time
         raise LLMUnavailable("the model did not finish within its turn limit")
 
-    def _send(self, system: str, messages: list[dict], output: dict, tools: list[dict]):
+    def _send(self, system: str, messages: list[dict], output: dict, tools: list[dict], max_tokens: int = 64000):
         try:
             with self.client().beta.messages.stream(
-                model=self.model, max_tokens=64000, system=system, messages=messages, output_config=output, cache_control={"type": "ephemeral"},
-                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **({"tools": tools} if tools else {}),
+                model=self.model, max_tokens=max_tokens, system=system, messages=messages, output_config=output, cache_control={"type": "ephemeral"},
+                **({"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.server.fallback else {}), **({"tools": tools} if tools else {}),
             ) as stream:
                 return stream.get_final_message()
         except anthropic.AuthenticationError:

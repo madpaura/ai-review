@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from sqlalchemy import select
 
-from . import gitops, render, review
+from . import gitops, prompts, render, review
 from .config import settings
 from .db import FindingRow, Learning, PullRequest, now, session
 from .jobs import enqueue
@@ -111,7 +111,7 @@ def converse(text: str, ev: Event, project_id: int, cfg: ProjectSettings, host, 
             "\n".join(review.page_text(p) for p in pages),
             f"<conversation>\n{talk[-20000:]}\n</conversation>",
             f"Reply to this comment from {ev.author}:\n{text[:8000]}"] if x)
-        return clean_markdown(llm.run("chat", review.CHAT, prompt, tools=review.tools(work, graph, project_id), effort="medium"))
+        return clean_markdown(llm.run("chat", prompts.system(cfg.prompts, "chat"), prompt, tools=review.tools(work, graph, project_id), effort="medium"))
     except LLMUnavailable as e:
         return f"I cannot answer questions right now: {e}. Commands such as `{cfg.review.trigger} help` still work."
     finally:

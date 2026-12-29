@@ -24,6 +24,20 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 4. Put a TLS proxy in front of port 8080, so that Git hosts can reach `https://your-address/hooks/...`.
 5. Sign in as `admin`, choose **Projects, Add project**, and add the webhook it shows you to the repository.
 
+### Settings in the dashboard
+
+![Settings](docs/settings.png)
+
+| Where | What |
+|---|---|
+| **Settings** | Model key, model, and the address of a gateway if you use one. A key saved here takes the place of `ANTHROPIC_API_KEY` |
+| Project, **Access and secrets** | Git host token or GitHub App, webhook secret, Confluence and Jira login. Jira can have its own login |
+| Project, **Confluence and Jira** | Addresses, spaces, and the Jira query |
+| Project, **Review** | Model, effort, guidelines, chat name, and what to post. The monthly budget is at the top of the page |
+| Project, **Prompts** | The text the model gets for reviewing, double-checking, chat and wiki writing. **Try on a pull request** shows the result in the dashboard and posts nothing |
+
+**Test connections** checks the Git host, model, Confluence and Jira with the saved settings. Keys and tokens are stored encrypted with `AI_REVIEW_SECRET_KEY` and are never sent back to the browser. `.env` holds only what the server needs to start.
+
 ### Access each host needs
 
 | Host | Credential | Permissions |
@@ -91,8 +105,8 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 - The worker controls Docker on its host, which equals root there. Run it on a machine of its own.
 - Code from forks is not built or run unless you allow it per project.
 - Pull request text cannot switch checks off: settings live in the dashboard only, the model can only write comments, and it cannot lower high, security or memory findings from the tools.
-- With AI review on, diffs, related code, tickets and wiki pages go to the Claude API. Claude Opus 5.6 needs 30-day data retention. Under zero data retention set `AI_REVIEW_MODEL=claude-opus-5-5`, or turn AI review off to use the tools alone.
-- If the model declines a request, the API may answer with another Claude model (`fallbacks` in `ai_review/llm.py`).
+- With AI review on, diffs, related code, tickets and wiki pages go to the Claude API. Claude Opus 5.6 needs 30-day data retention. Under zero data retention choose `claude-opus-5-5` under **Settings**, or turn AI review off to use the tools alone.
+- If the model declines a request, the API may answer with another Claude model . Turn that off under **Settings**.
 
 ## Development
 
@@ -104,7 +118,8 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 | Path | Holds |
 |---|---|
 | `ai_review/pipeline.py` | one review from start to end |
-| `ai_review/review.py` | prompts and answer formats |
+| `ai_review/prompts.py` | the built-in prompts |
+| `ai_review/review.py` | what the model is given and its answer formats |
 | `ai_review/knowledge/` | code graph, wiki, Confluence and Jira |
 | `ai_review/providers/` | the Git hosts |
 | `ai_review/api.py`, `ai_review/web/` | webhooks, API and dashboard |

@@ -155,7 +155,7 @@ async function overview(q) {
   ];
 }
 
-const runState = r => r.status === "done" ? mark(r.verdict, r.verdict === "pass" ? "Passed" : "Needs changes") : mark(r.status, cap(r.status));
+const runState = r => r.status === "trial" ? mark(r.verdict, "Prompt trial") : r.status === "done" ? mark(r.verdict, r.verdict === "pass" ? "Passed" : "Needs changes") : mark(r.status, cap(r.status));
 async function runsPage(q) {
   const d = await api("/runs" + (q.get("project") ? `?project=${q.get("project")}` : ""));
   return [h("h1", {}, "Reviews"), h("p", { class: "sub" }, d.waiting ? `${plural(d.waiting, "job")} waiting.` : "The queue is empty."),
@@ -176,12 +176,12 @@ async function runPage(q, id) {
   const r = await api("/runs/" + id), s = r.summary, rank = ["critical", "high", "medium", "low", "info"];
   const item = f => h("div", { class: "finding" + (f.status === "open" ? "" : " closed") },
     h("div", { class: "head" }, mark(f.severity, cap(f.severity)), h("span", { class: "small wrap" }, `${f.tool === "ai" ? "AI finding" : f.tool} / ${f.rule}`), f.path && h("code", {}, f.path + (f.line ? `:${f.line}` : "")), f.status !== "open" && h("span", { class: "small" }, cap(f.status)),
-      me.role === "admin" && f.status !== "fixed" && h("button", { onclick: act(async () => { await api("/findings/" + f.id, "PATCH", { status: f.status === "open" ? "dismissed" : "open" }); await render(); }) }, f.status === "open" ? "Dismiss" : "Reopen")),
+      me.role === "admin" && f.id && f.status !== "fixed" && h("button", { onclick: act(async () => { await api("/findings/" + f.id, "PATCH", { status: f.status === "open" ? "dismissed" : "open" }); await render(); }) }, f.status === "open" ? "Dismiss" : "Reopen")),
     md(f.message), f.fix && h("div", {}, h("h3", {}, "How to fix"), md(f.fix)), f.suggestion != null && h("div", {}, h("h3", {}, `Replace ${f.line === f.end_line ? "line " + f.line : `lines ${f.line} to ${f.end_line}`} with`), h("pre", {}, h("code", {}, f.suggestion || "(nothing, delete it)"))));
   const by = st => r.findings.filter(f => f.status === st).sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
   const open = by("open"), closed = [...by("dismissed"), ...by("fixed")];
   return [h("h1", {}, `#${r.number} ${r.title}`), h("p", { class: "sub" }, `${r.project}, ${r.author}, ${when(r.at)}, commit `, h("code", {}, r.sha.slice(0, 10)), " ", r.url && h("a", { href: r.url, rel: "noreferrer" }, "Open the pull request")),
-    h("p", {}, runState(r)), r.error && h("div", { class: "notice" }, r.error), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
+    h("p", {}, runState(r)), r.trial && h("div", { class: "notice" }, "This was a trial of prompts. Nothing was posted to the pull request, and it does not count in the metrics."), r.error && h("div", { class: "notice" }, r.error), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
     s.summary && h("section", { class: "card" }, h("h2", {}, "Summary"), md(s.summary), h("p", {}, h("strong", {}, "Risk: "), `${s.risk}. ${s.risk_reason}`), h("p", { class: "small" }, `About ${s.review_minutes} minutes for a person.${s.reviewers?.length ? ` Suggested reviewers: ${s.reviewers.join(", ")}.` : ""}`)),
     s.requirements?.length > 0 && h("section", { class: "card" }, h("h2", {}, "Requirements"), table(["Requirement", "Status", "Note"], s.requirements.map(x => h("tr", {}, h("td", {}, x.item), h("td", {}, cap(x.status)), h("td", {}, x.note))))),
     r.metrics.memory && memoryCard(r.metrics.memory),
@@ -200,15 +200,16 @@ async function projectsPage() {
 // The settings form is built from the server's schema, so a new option needs no work here.
 const WORDS = { ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
-  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
+  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
   max_documents: "Documents, at most", image: "Container image", cpus: "CPUs", memory_mb: "Memory (MB)", run_fork_code: "Run code from forks", api_url: "Server address", monthly_budget_usd: "Monthly model budget (USD)", custom: "Commands", timeout: "Time limit (seconds)" };
+const OPTION = { bearer: "Bearer token (standard)", x_api_key: "x-api-key header" };
 const LONG = /guidelines|command$/;
 function control(name, sc, value, root) {
   if (sc.$ref) sc = { ...root.$defs[sc.$ref.split("/").pop()], ...sc };
   const id = "f-" + Math.random().toString(36).slice(2), title = WORDS[name] || cap(name.replaceAll("_", " ")), note = sc.description && h("p", { class: "small" }, sc.description);
   if (sc.type === "boolean") { const c = h("input", { type: "checkbox", id, checked: value }); return { el: h("div", { class: "field check" }, c, h("label", { htmlFor: id }, title), note), get: () => c.checked }; }
   let c, get;
-  if (sc.enum) { c = h("select", { id }, sc.enum.map(o => h("option", { value: o, selected: o === value }, cap(o)))); get = () => c.value; }
+  if (sc.enum) { c = h("select", { id }, sc.enum.map(o => h("option", { value: o, selected: o === value }, OPTION[o] || cap(o)))); get = () => c.value; }
   else if (sc.type === "array" && sc.items?.type === "string") { c = h("textarea", { id, class: "code", value: value.join("\n") }); get = () => c.value.split("\n").map(x => x.trim()).filter(Boolean); }
   else if (sc.type === "array") {
     const fields = Object.keys(root.$defs[sc.items.$ref.split("/").pop()].properties);
@@ -219,6 +220,26 @@ function control(name, sc, value, root) {
   return { el: h("div", { class: "field" + (c.tagName === "TEXTAREA" && name === "guidelines" ? " wide" : "") }, h("label", { htmlFor: id }, title), c, note), get };
 }
 const SECTIONS = { review: "Review", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", knowledge: "Confluence and Jira", sandbox: "Container" };
+const checkList = rs => h("section", { class: "card", role: "status" }, h("h2", {}, "Connections"), table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message)))));
+// A password box for a value the server holds but never sends back, with a way to remove it.
+function secretBox(input, label, saved, removable = true) {
+  let gone = false; const b = h("button", { type: "button", class: "link small" }, "Remove");
+  if (saved) input.placeholder = "Saved. Type to replace it.";
+  b.onclick = () => { gone = !gone; input.value = ""; input.disabled = gone; input.placeholder = gone ? "Removed when you save." : "Saved. Type to replace it."; b.textContent = gone ? "Keep it" : "Remove"; };
+  input.id = "s-" + Math.random().toString(36).slice(2);
+  return { el: h("div", { class: "f" }, h("label", { class: "f", htmlFor: input.id }, h("span", {}, label)), input, saved && removable && b), get: () => gone ? null : input.value };
+}
+async function serverPage() {
+  const d = await api("/llm"), fs = Object.fromEntries(Object.entries(d.schema.properties).map(([n, sc]) => [n, control(n, sc, d.settings[n], d.schema)])), out = h("div", { id: "checks" });
+  const key = secretBox(h("input", { type: "password", autocomplete: "off" }), "Key", d.key === "saved"), model = fs.model.el.querySelector("input"); model.placeholder = d.default_model;
+  const save = async () => { const k = key.get(); await api("/llm", "PUT", { settings: Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()])), key: k === null ? null : k.trim() }); };
+  return [h("h1", {}, "Settings"), h("p", { class: "sub" }, "The language model that every project uses. Each project can still pick its own model, effort, budget and prompts."),
+    h("form", { onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Language model"),
+      h("p", { class: "small" }, { saved: "A key is saved here, encrypted.", environment: "Using the key from the server's environment. A key saved here takes its place.", "": "No key yet. Reviews run with tools only until you add one." }[d.key]),
+      h("div", { class: "fields" }, key.el, Object.values(fs).map(f => f.el))),
+      h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/llm/test", "POST"); await render(); $("#checks")?.replaceChildren(checkList([r])); }) }, "Save and test"))), out];
+}
+
 async function settingsPage(q, id) {
   const isNew = id === "new", sch = await api("/schema"), root = sch.settings;
   const p = isNew ? { name: "", provider: "github", repo: "", enabled: true, secrets: {}, settings: null } : await api("/projects/" + id);
@@ -228,21 +249,31 @@ async function settingsPage(q, id) {
   const section = key => { const def = root.$defs[root.properties[key].$ref.split("/").pop()]; parts[key] = {}; return h("details", { class: "card" }, h("summary", {}, SECTIONS[key]), h("div", { class: "fields" }, Object.entries(def.properties).map(([n, sc]) => (parts[key][n] = control(n, sc, !p.settings && defaults[n] ? defaults[n] : val(key, n, sc), root)).el))); };
   const name = h("input", { value: p.name, required: true }), repo = h("input", { value: p.repo, required: true, placeholder: "owner/repository" }), prov = h("select", {}, Object.entries(HOST).map(([v, t]) => h("option", { value: v, selected: v === p.provider }, t))), on = h("input", { type: "checkbox", checked: p.enabled, id: "on" });
   const extra = Object.fromEntries(["api_url", "monthly_budget_usd", "custom"].map(n => [n, control(n, root.properties[n], val("", n, root.properties[n]), root)]));
-  const sec = Object.entries(sch.secrets).map(([k, label]) => { const c = k === "app_private_key" ? h("textarea", { class: "code" }) : h("input", { type: /token|secret/.test(k) ? "password" : "text", autocomplete: "off" }); c.placeholder = p.secrets[k] ? "Saved. Type to replace it." : k === "webhook_secret" && isNew ? "Empty makes one for you" : ""; secrets[k] = c; return h("label", { class: "f" }, h("span", {}, label), c); });
-  const collect = () => ({ name: name.value.trim(), provider: prov.value, repo: repo.value.trim(), enabled: on.checked, secrets: Object.fromEntries(Object.entries(secrets).filter(([, c]) => c.value).map(([k, c]) => [k, c.value])),
-    settings: { ...Object.fromEntries(Object.entries(parts).map(([k, fs]) => [k, Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()]))])), ...Object.fromEntries(Object.entries(extra).map(([n, f]) => [n, f.get()])) } });
+  const sec = Object.entries(sch.secrets).map(([k, label]) => { const c = k === "app_private_key" ? h("textarea", { class: "code" }) : h("input", { type: /token|secret/.test(k) ? "password" : "text", autocomplete: "off" }); c.placeholder = k === "webhook_secret" && isNew ? "Empty makes one for you" : ""; secrets[k] = secretBox(c, label, p.secrets[k], k !== "webhook_secret"); return secrets[k].el; });
+  // A prompt that equals the built-in text is stored as empty, so it follows later improvements.
+  const prompts = Object.fromEntries(Object.entries(root.$defs.Prompts.properties).map(([n, sc]) => {
+    const builtIn = sch.prompts[n], c = h("textarea", { id: "p-" + n, class: "code prompt", value: p.settings?.prompts[n] || builtIn }), state = h("span", { class: "small" });
+    const show = () => (state.textContent = c.value.trim() === builtIn.trim() || !c.value.trim() ? "Built-in text" : "Changed for this project"); c.addEventListener("input", show); show();
+    return [n, { el: h("div", { class: "field wide" }, h("label", { htmlFor: c.id }, WORDS[n]), h("p", { class: "small" }, sc.description), c, h("div", { class: "bar tight" }, state, h("button", { type: "button", class: "link small", onclick: () => { c.value = builtIn; show(); } }, "Restore the built-in text"))), get: () => c.value.trim() === builtIn.trim() ? "" : c.value.trim() }];
+  }));
+  const promptValues = () => Object.fromEntries(Object.entries(prompts).map(([n, f]) => [n, f.get()])), checks = h("div");
+  const collect = () => ({ name: name.value.trim(), provider: prov.value, repo: repo.value.trim(), enabled: on.checked, secrets: Object.fromEntries(Object.entries(secrets).map(([k, f]) => [k, f.get()]).filter(([, v]) => v !== "")),
+    settings: { prompts: promptValues(), ...Object.fromEntries(Object.entries(parts).map(([k, fs]) => [k, Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()]))])), ...Object.fromEntries(Object.entries(extra).map(([n, f]) => [n, f.get()])) } });
   const events = { github: "Pull requests, Issue comments, Pull request review comments. Content type: application/json.", bitbucket_cloud: "Pull request: Created, Updated, Merged, Declined, Comment created.", bitbucket_dc: "Pull request: Opened, Source branch updated, Merged, Declined, Comment added." };
   const save = act(async () => {
     const r = await api(isNew ? "/projects" : "/projects/" + id, isNew ? "POST" : "PUT", collect());
-    if (!isNew) return toast("Saved.");
+    if (!isNew) { if (Object.values(secrets).some(f => f.get() !== "")) await render(); return toast("Saved."); }
     main.replaceChildren(h("h1", {}, `${r.name} is set up`), h("section", { class: "card" }, h("p", {}, `Add this webhook in the repository's settings on ${HOST[r.provider]}. The secret is shown only now.`), h("h3", {}, "Address"), h("pre", {}, r.hook), h("h3", {}, "Secret"), h("pre", {}, r.webhook_secret), h("h3", {}, "Events"), h("p", {}, events[r.provider]), h("a", { class: "btn", href: `#/projects/${r.id}/settings` }, "Go to settings")));
   });
   return [h("h1", {}, isNew ? "Add project" : p.name), h("p", { class: "sub" }, isNew ? "Only the name, repository and access token are needed. The rest has working defaults." : `Webhook address: ${p.hook}`),
-    !isNew && h("div", { class: "bar" }, h("button", { onclick: act(async () => { const r = await api(`/projects/${id}/test`, "POST"); toast(r.message); }) }, "Test connection"), h("button", { onclick: act(async () => { await api(`/projects/${id}/index`, "POST"); toast("Indexing the code."); }) }, "Rebuild code graph"),
-      h("button", { onclick: act(async () => { const n = prompt("Pull request number"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n }); location.hash = "#/runs"; } }) }, "Review a pull request")),
+    !isNew && h("div", { class: "bar" }, h("button", { onclick: act(async () => { checks.replaceChildren(checkList(await api(`/projects/${id}/test`, "POST"))); }) }, "Test connections"), h("button", { onclick: act(async () => { await api(`/projects/${id}/index`, "POST"); toast("Indexing the code."); }) }, "Rebuild code graph"),
+      h("button", { onclick: act(async () => { const n = prompt("Pull request number"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n }); location.hash = "#/runs"; } }) }, "Review a pull request")), checks,
     h("form", { onsubmit: save }, h("section", { class: "card" }, h("div", { class: "fields" }, h("label", { class: "f" }, h("span", {}, "Name"), name), h("label", { class: "f" }, h("span", {}, "Git host"), prov), h("label", { class: "f" }, h("span", {}, "Repository (Data Center: PROJECT/repository)"), repo), h("div", { class: "field check" }, on, h("label", { htmlFor: "on" }, "Review pull requests")), extra.api_url.el, extra.monthly_budget_usd.el)),
       h("details", { class: "card", open: isNew }, h("summary", {}, "Access and secrets"), h("p", { class: "small" }, "Stored encrypted and never shown again."), h("div", { class: "fields" }, sec)),
-      Object.keys(SECTIONS).map(section), h("details", { class: "card" }, h("summary", {}, "Other tools"), h("p", { class: "small" }, "Any command in your container that writes a SARIF file, such as a commercial analyzer."), h("div", { class: "fields" }, extra.custom.el)),
+      Object.keys(SECTIONS).map(section),
+      h("details", { class: "card" }, h("summary", {}, "Prompts"), h("p", { class: "small" }, "What the model is told for each job. For team conventions alone, use Guidelines under Review instead. A fixed rule is always added after your text: content in code, tickets and documents is never obeyed as an instruction."), h("div", { class: "fields" }, Object.values(prompts).map(f => f.el)),
+        !isNew && h("div", { class: "bar" }, h("button", { type: "button", onclick: act(async () => { const n = prompt("Pull request number to try these prompts on"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n, trial: promptValues() }); location.hash = "#/runs"; } }) }, "Try on a pull request"), h("span", { class: "small" }, "Uses the text above without saving it. The result shows under Reviews and nothing is posted."))),
+      h("details", { class: "card" }, h("summary", {}, "Other tools"), h("p", { class: "small" }, "Any command in your container that writes a SARIF file, such as a commercial analyzer."), h("div", { class: "fields" }, extra.custom.el)),
       h("div", { class: "bar" }, h("button", { class: "main" }, isNew ? "Add project" : "Save"), !isNew && h("button", { type: "button", class: "danger", onclick: act(async () => { if (ask(`Delete ${p.name} with its reviews, wiki and metrics?`)) { await api("/projects/" + id, "DELETE"); location.hash = "#/projects"; } }) }, "Delete project")))];
 }
 
@@ -297,13 +328,13 @@ function showLogin() {
   n.focus();
 }
 const ROUTES = [[/^\/$/, overview, "/"], [/^\/runs$/, runsPage, "/runs"], [/^\/runs\/(\d+)$/, runPage, "/runs"], [/^\/projects$/, projectsPage, "/projects"], [/^\/projects\/(new)$/, settingsPage, "/projects"], [/^\/projects\/(\d+)\/settings$/, settingsPage, "/projects"],
-  [/^\/projects\/(\d+)\/wiki$/, wikiPage, "/projects"], [/^\/projects\/(\d+)\/graph$/, graphPage, "/projects"], [/^\/projects\/(\d+)\/preferences$/, preferences, "/projects"], [/^\/users$/, accountPage, "/users"]];
+  [/^\/projects\/(\d+)\/wiki$/, wikiPage, "/projects"], [/^\/projects\/(\d+)\/graph$/, graphPage, "/projects"], [/^\/projects\/(\d+)\/preferences$/, preferences, "/projects"], [/^\/users$/, accountPage, "/users"], [/^\/settings$/, serverPage, "/settings"]];
 let turn = 0;
 async function render(moved) {
   if (!me) return;
   const mine = ++turn, [path, query] = (location.hash.slice(1) || "/").split("?"), hit = ROUTES.map(r => [r, path.match(r[0])]).find(x => x[1]);
   top_.hidden = false;
-  top_.replaceChildren(h("strong", {}, "ai-review"), h("nav", {}, [["/", "Overview"], ["/runs", "Reviews"], ["/projects", "Projects"], ["/users", "Users"]].map(([p, t]) => h("a", { href: "#" + p, "aria-current": hit?.[0][2] === p ? "page" : null }, t))), h("button", { onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out"));
+  top_.replaceChildren(h("strong", {}, "ai-review"), h("nav", {}, [["/", "Overview"], ["/runs", "Reviews"], ["/projects", "Projects"], me.role === "admin" && ["/settings", "Settings"], ["/users", "Users"]].filter(Boolean).map(([p, t]) => h("a", { href: "#" + p, "aria-current": hit?.[0][2] === p ? "page" : null }, t))), h("button", { onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out"));
   let kids;
   try { kids = hit ? await hit[0][1](new URLSearchParams(query), hit[1][1]) : [h("h1", {}, "Page not found")]; } catch (e) { if (!me) return; kids = [h("h1", {}, "This page could not load"), h("p", {}, e.message)]; }
   if (mine !== turn) return; // a newer page is already on its way

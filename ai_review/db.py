@@ -206,6 +206,14 @@ class WikiPage(Base):
     updated_at: Mapped[datetime] = mapped_column(default=now)
 
 
+class ServerSettings(Base):
+    """One row: what the dashboard sets for the whole installation."""
+    __tablename__ = "server_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    llm: Mapped[dict] = mapped_column(default=dict)
+    llm_key: Mapped[str] = mapped_column(default="")  # encrypted JSON
+
+
 class Audit(Base):
     __tablename__ = "audit"
     id: Mapped[int] = mapped_column(primary_key=True)

@@ -51,6 +51,7 @@ class Fake:
         self.root, self.repo, self.calls, self.comments, self.prompts, self.statuses = root, repo, [], {}, [], []
         self.next_id, self.ai_turns = 100, 0
         self.reject_batch = False
+        self.auth: dict[str, dict] = {}  # last sign-in headers per path
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -61,6 +62,7 @@ class Fake:
             def handle_any(self):
                 body = self.read_body()
                 path = self.path.split("?")[0]
+                outer.auth[path] = {k: self.headers.get(k) for k in ("Authorization", "X-Api-Key", "anthropic-beta")}
                 if ".git/" in path:
                     return self.git(path, body)
                 data = json.loads(body) if body[:1] in (b"{", b"[") else {}
@@ -162,6 +164,14 @@ class Fake:
             return 200, {"summary": "Remote code execution", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"name": "badpkg"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]}
         if path.startswith("/rest/api/2/issue/"):
             return 200, {"key": "FW-7", "fields": {"summary": "Filter the sensor", "description": "Reject long names.", "status": {"name": "Open"}}}
+        if path == "/wiki/rest/api/space/DES":
+            return 200, {"key": "DES"}
+        if path == "/wiki/rest/api/content":
+            return 200, {"results": [{"id": "77", "title": "Timing budget", "body": {"storage": {"value": "<h1>Budget</h1><p>pid_step runs in 40 us.</p>"}}, "_links": {"webui": "/x/77"}}], "_links": {}}
+        if path == "/rest/api/2/myself":
+            return 200, {"displayName": "Review Bot"}
+        if path == "/rest/api/2/search":
+            return 200, {"total": 1, "issues": [{"key": "FW-9", "fields": {"summary": "Limit names", "description": "At most 15.", "status": {"name": "Open"}}}]}
         # GitHub
         if m := re.fullmatch(r"/api/v3/repos/acme/firmware(/.*)", path):
             p = m[1]
