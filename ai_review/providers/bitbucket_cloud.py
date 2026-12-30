@@ -91,6 +91,10 @@ class BitbucketCloud(Provider):
         self.call("POST", self._pr(number) + "/comments", json={"content": {"raw": f"{body}\n\n{SIGN}"}, "parent": {"id": int(comment_id)}})
         self.call("POST", f"{self._pr(number)}/comments/{comment_id}/resolve", ok_missing=True)
 
+    def describe(self, number: int, title: str, body: str) -> None:
+        d = self.call("GET", self._pr(number))  # an update without the reviewers removes them
+        self.call("PUT", self._pr(number), json={"title": title, "description": body, "reviewers": [{"uuid": r["uuid"]} for r in d.get("reviewers", [])]})
+
     def status(self, sha: str, state: str, text: str, url: str) -> None:
         self.call("POST", f"/repositories/{self.repo}/commit/{sha}/statuses/build", json={
             "key": "ai-review", "name": "ai-review", "state": {"pending": "INPROGRESS", "success": "SUCCESSFUL"}.get(state, "FAILED"),

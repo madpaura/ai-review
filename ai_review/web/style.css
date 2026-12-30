@@ -83,6 +83,7 @@ label.f > span { display: block; font-size: 13px; color: var(--ink2); margin-bot
 .field.check { display: grid; grid-template-columns: 22px 1fr; column-gap: 6px; }
 .field.check label { margin: 0; }
 .field.check .small { grid-column: 2; }
+.origin { font-style: italic; }
 .field .small { margin: 3px 0 0; }
 .wide { grid-column: 1 / -1; }
 details.card > summary { cursor: pointer; font-weight: 600; font-size: 16px; }

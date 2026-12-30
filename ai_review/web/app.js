@@ -141,8 +141,11 @@ async function overview(q, group, project) {
   if (!ps.length) return [h("div", { class: "card" }, h("p", {}, "No projects yet. Add a repository and its pull requests get reviewed from then on."), me.role === "admin" && h("a", { class: "btn", href: "#/projects/new" }, "Add project"))];
   const mem = m.memory.filter(x => project || x.project === m.memory.at(-1).project), names = mem.length ? Object.keys(mem.at(-1).regions).filter(n => !/flash|rom/i.test(n)).slice(0, 3) : [];
   const maxCat = Math.max(1, ...m.categories.map(c => c[1]));
+  const [mine, noise] = project && me.role === "admin" ? await Promise.all([api("/projects/" + project), api(`/projects/${project}/noise`)]) : [];
   return [
     project && me.role === "admin" && !projectOf(project).last && await setupCard(project),
+    mine?.settings.features.silent && h("div", { class: "notice" }, "Silent mode is on. Reviews show only here and nothing is posted to pull requests. ", link(`#/projects/${project}/settings/features`, "Turn it off when you trust the results")),
+    noise?.rules.length > 0 && h("div", { class: "notice" }, `The team mostly dismisses ${plural(noise.rules.length, "rule")}. `, link(`#/projects/${project}/preferences`, "Decide whether to silence")),
     h("div", { class: "bar" },
       h("label", { class: "f" }, h("span", {}, "Period"), h("select", { onchange: e => (location.hash = `${base}?days=${e.target.value}`) }, [7, 30, 90].map(d => h("option", { value: d, selected: d === days }, `Last ${d} days`))))),
     h("div", { class: "tiles" },
@@ -160,7 +163,7 @@ async function overview(q, group, project) {
       h("section", { class: "card" }, h("h2", {}, "Findings by category"), m.categories.length ? m.categories.map(([c, n]) => { const b = h("i"); b.style.width = 88 * n / maxCat + "%"; return h("div", { class: "hbar" }, cap(c), h("div", {}, b, String(n))); }) : h("p", { class: "small" }, "No findings in this period.")),
       h("section", { class: "card" }, h("h2", {}, "Model cost per day"), columns(m.days, [{ name: "Cost", values: m.spend, cls: "b1" }], v => "$" + v.toFixed(2), false), asTable(["Day", "#Cost"], m.days.map((d, i) => [day(d), "$" + m.spend[i].toFixed(2)]).filter((_, i) => m.spend[i]))),
       names.length && h("section", { class: "card" }, h("h2", {}, `Memory fill, ${mem.at(-1).project}`), legend(names), lines(mem, names, 85), asTable(["Review", ...names.map(n => "#" + n)], mem.map(p => [when(p.at), ...names.map(n => (p.regions[n] ?? "–") + "%")])))),
-    h("section", { class: "card" }, h("h2", {}, "Rules and their outcome"), h("p", { class: "small" }, "A rule that is mostly dismissed is noise. Silence it under the project's Team preferences."),
+    h("section", { class: "card" }, h("h2", {}, "Rules and their outcome"), h("p", { class: "small" }, "A rule that is mostly dismissed is noise. ai-review suggests silencing it under the project's Team preferences."),
       m.rules.length ? table(["Rule", "#Found", "#Fixed", "#Dismissed", "#Open"], m.rules.map(r => h("tr", {}, h("td", { class: "wrap" }, `${r.tool === "ai" ? "AI finding" : r.tool} / ${r.rule}`), [r.total, r.fixed, r.dismissed, r.open].map(n => h("td", { class: "num" }, n))))) : h("p", {}, "Nothing yet.")),
   ];
 }
@@ -212,9 +215,10 @@ async function runPage(q, id) {
       me.role === "admin" && f.id && f.status !== "fixed" && h("button", { onclick: act(async () => { await api("/findings/" + f.id, "PATCH", { status: f.status === "open" ? "dismissed" : "open" }); await render(); }) }, f.status === "open" ? "Dismiss" : "Reopen")),
     md(f.message), f.fix && h("div", {}, h("h3", {}, "How to fix"), md(f.fix)), f.suggestion != null && h("div", {}, h("h3", {}, `Replace ${f.line === f.end_line ? "line " + f.line : `lines ${f.line} to ${f.end_line}`} with`), h("pre", {}, h("code", {}, f.suggestion || "(nothing, delete it)"))));
   const by = st => r.findings.filter(f => f.status === st).sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
-  const open = by("open"), closed = [...by("dismissed"), ...by("fixed")];
+  const open = by("open"), closed = [...by("dismissed"), ...by("silenced"), ...by("fixed")];
   return [pageTitle(`#${r.number} ${r.title}`), h("p", { class: "sub" }, `${r.project}, ${r.author}, ${when(r.at)}, commit `, h("code", {}, r.sha.slice(0, 10)), " ", r.url && h("a", { href: r.url, rel: "noreferrer" }, "Open the pull request")),
-    h("p", {}, runState(r)), r.trial && h("div", { class: "notice" }, "This was a trial of prompts. Nothing was posted to the pull request, and it does not count in the metrics."), r.error && h("div", { class: "notice" }, r.error), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
+    h("p", {}, runState(r)), r.trial && h("div", { class: "notice" }, "This was a trial of prompts. Nothing was posted to the pull request, and it does not count in the metrics."), s.silent && h("div", { class: "notice" }, "Silent mode was on, so nothing was posted to the pull request."), r.error && h("div", { class: "notice" }, r.error), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
+    s.since && h("p", {}, h("strong", {}, "Since the ", link(`#/runs/${s.since.run}`, "last review"), ": "), `${s.since.fixed} fixed, ${s.since.new.length} new, ${s.since.open} still open.`),
     s.summary && h("section", { class: "card" }, h("h2", {}, "Summary"), md(s.summary), h("p", {}, h("strong", {}, "Risk: "), `${s.risk}. ${s.risk_reason}`), h("p", { class: "small" }, `About ${s.review_minutes} minutes for a person.${s.reviewers?.length ? ` Suggested reviewers: ${s.reviewers.join(", ")}.` : ""}`)),
     s.requirements?.length > 0 && h("section", { class: "card" }, h("h2", {}, "Requirements"), table(["Requirement", "Status", "Note"], s.requirements.map(x => h("tr", {}, h("td", {}, x.item), h("td", {}, cap(x.status)), h("td", {}, x.note))))),
     r.metrics.context && r.metrics.ai && wikiCard(r),
@@ -237,15 +241,15 @@ async function projectsPage(q, group) {
     (inside(0).length > 0 || !tree.groups.length) && h("section", { class: "card" }, tree.groups.length > 0 && h("h2", {}, "No group"), list(inside(0))),
     admin && h("form", { class: "card", onsubmit: act(async () => { await api("/groups", "POST", { name: name.value }); await render(); }) }, h("h2", {}, "Add a group"), h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Name"), name), h("button", {}, "Add group")))];
 }
-async function groupSettings(q, id) {
+// The group's own page: its name, and the settings its projects follow.
+function groupGeneral(id) {
   const g = groupOf(id), n = tree.projects.filter(p => p.group_id === g.id).length, name = h("input", { value: g.name, required: true, maxLength: 120 }), about = h("textarea", { value: g.description, maxLength: 1000 });
-  return [h("p", { class: "sub" }, "Move a project into this group on its own settings page, under General."),
-    h("form", { class: "card", onsubmit: act(async () => { await api("/groups/" + id, "PUT", { name: name.value, description: about.value }); await render(); toast("Saved."); }) }, h("label", { class: "f" }, h("span", {}, "Name"), name), h("label", { class: "f" }, h("span", {}, "Description"), about), h("p", {}, h("button", { class: "main" }, "Save"))),
-    h("section", { class: "card" }, h("h2", {}, "Delete this group"), h("p", {}, n ? `Its ${plural(n, "project")} will stay, without a group.` : "It has no projects."), h("button", { class: "danger", onclick: act(async () => { if (ask(`Delete the group ${g.name}? Its projects stay.`)) { await api("/groups/" + id, "DELETE"); location.hash = "#/projects"; } }) }, "Delete group"))];
+  return [h("form", { class: "card", "data-guard": true, onsubmit: act(async () => { await api("/groups/" + id, "PUT", { name: name.value, description: about.value }); await render(); toast("Saved."); }) }, h("label", { class: "f" }, h("span", {}, "Name"), name), h("label", { class: "f" }, h("span", {}, "Description"), about), h("p", { class: "small" }, "Move a project into this group on its own settings page, under General."), h("p", {}, h("button", { class: "main" }, "Save"))),
+    h("section", { class: "card" }, h("h2", {}, "Delete this group"), h("p", {}, n ? `Its ${plural(n, "project")} will stay, without a group, and keep the settings they have now.` : "It has no projects."), h("button", { class: "danger", onclick: act(async () => { if (ask(`Delete the group ${g.name}? Its projects stay.`)) { await api("/groups/" + id, "DELETE"); location.hash = "#/projects"; } }) }, "Delete group"))];
 }
 
 // The settings form is built from the server's schema, so a new option needs no work here.
-const WORDS = { lines: "Comment length (lines)", code: "Show code examples", tone: "Tone", learn: "Learn from agreed and liked comments", summary_lines: "Summary length (lines)", risk: "Risk and review time", requirements: "Requirements not met", wiki_rules: "Wiki rules", callers: "Callers not updated", memory: "Memory fitment", questions: "Questions for the author", walkthrough: "Walkthrough of the files", more_findings: "Other findings",
+const WORDS = { group_settings: "Follow the group's settings", silent: "Silent mode", since_last: "What changed since the last review", describe: "Write the title and description", noise: "Suggest silencing noisy rules", lines: "Comment length (lines)", code: "Show code examples", tone: "Tone", learn: "Learn from agreed and liked comments", summary_lines: "Summary length (lines)", risk: "Risk and review time", requirements: "Requirements not met", wiki_rules: "Wiki rules", callers: "Callers not updated", memory: "Memory fitment", questions: "Questions for the author", walkthrough: "Walkthrough of the files", more_findings: "Other findings",
   races: "Shared data races", dma: "Cache and DMA safety", data_cache: "Data cache", cache_line: "Cache line (bytes)", atomic_bytes: "Largest atomic access (bytes)", multi_core: "Several cores share memory", lock_functions: "Lock and unlock functions", dma_transmit: "DMA transmit functions", dma_receive: "DMA receive functions", cache_clean: "Cache clean functions", cache_invalidate: "Cache invalidate functions", ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
   warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", check_certificate: "Check the server's certificate", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
@@ -269,7 +273,7 @@ function control(name, sc, value, root) {
 }
 // The settings pages of a project. Those with a list show these fields; an unlisted field goes where its section says.
 const CONNECT = { host: "Code host", webhook: "Webhook", confluence: "Confluence", jira: "Jira", model: "Language model" };
-const SECTIONS = { review: "What to review and post", comments: "Comments and summary", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki updates", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
+const SECTIONS = { review: "What to review and post", comments: "Comments and summary", features: "Optional features", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki updates", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
 const FIELDS = { confluence: ["knowledge.confluence_url", "knowledge.confluence_spaces"], jira: ["knowledge.jira_url", "knowledge.jira_jql"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
 const checkList = rs => h("section", { class: "card", role: "status" }, h("h2", {}, "Connections"), table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message)))));
 // A password box for a value the server holds but never sends back, with a way to remove it.
@@ -354,13 +358,13 @@ let newSecret = null; // a webhook secret to show once, right after it was made
 
 async function newProject(q) {
   const here = place;
-  const sch = await api("/schema"), name = h("input", { required: true, maxLength: 120 }), group = groupPicker(q.get("group")), host = hostForm({ provider: "github", repo: "", secrets: {}, settings: null }, sch.secrets);
+  const sch = await api("/schema"), name = h("input", { required: true, maxLength: 120 }), group = groupPicker(q.get("group")), host = hostForm({ provider: "github", repo: "", secrets: {}, settings: null }, sch.secrets), quiet = h("input", { type: "checkbox", id: "quiet", checked: true });
   here.trail = [["#/projects", "Projects"], ["", "Add project"]];
   return [pageTitle("Add project"), h("p", { class: "sub" }, "The rest has working defaults, which you can change afterwards."),
     h("form", { onsubmit: act(async () => {
-      const r = await api("/projects", "POST", { name: name.value.trim(), group_id: +group.value || null, ...host.get() });
+      const f = host.get(), r = await api("/projects", "POST", { name: name.value.trim(), group_id: +group.value || null, ...f, settings: { ...f.settings, features: { silent: quiet.checked } } });
       newSecret = { id: r.id, secret: r.webhook_secret }; location.hash = `#/projects/${r.id}/settings/webhook`;
-    }) }, h("section", { class: "card" }, h("h2", {}, "Project"), h("div", { class: "fields" }, field("Name", name), field("Group", group))), h("section", { class: "card" }, h("h2", {}, "Code host"), host.el), h("div", { class: "bar" }, h("button", { class: "main" }, "Add project")))];
+    }) }, h("section", { class: "card" }, h("h2", {}, "Project"), h("div", { class: "fields" }, field("Name", name), field("Group", group), h("div", { class: "field check wide" }, quiet, h("label", { htmlFor: "quiet" }, "Start in silent mode"), h("p", { class: "small" }, "Reviews show only here, and nothing is posted to pull requests, until you turn this off under Settings, Optional features.")))), h("section", { class: "card" }, h("h2", {}, "Code host"), host.el), h("div", { class: "bar" }, h("button", { class: "main" }, "Add project")))];
 }
 const copyRow = (label, value) => { const c = h("input", { readOnly: true, value, class: "code" }); return h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, label), c), h("button", { type: "button", onclick: act(async () => { c.select(); try { await navigator.clipboard.writeText(value); } catch { document.execCommand("copy"); } toast("Copied."); }) }, "Copy")); };
 
@@ -382,19 +386,29 @@ async function setupCard(id) {
   return h("section", { class: "card" }, h("h2", {}, left ? "Finish setting up" : "Ready for the first review"), h("p", { class: "small" }, left ? "Reviews start on their own once these are done." : "It starts when a pull request is opened. You can also start one yourself."),
     left ? h("ol", { class: "list steps" }, steps.map(([k, t]) => h("li", {}, mark(c[k][0], c[k][0] === NEEDS ? "To do" : "Done"), link(k === "model" && c.model[0] === NEEDS ? "#/settings" : `#/projects/${id}/settings/${k}`, t)))) : h("button", { onclick: act(() => startReview(id)) }, "Review a pull request"));
 }
-const ABOUT = { general: "Name, group, on or off, clear reviews, delete", review: "What to post, guidelines, chat name, ignored paths", comments: "Length, tone, code examples, parts of the summary", gate: "When a pull request passes or fails", checks: "Which tools run", build: "Commands to build, test and look for leaks", embedded: "ITCM and DTCM use, stack, growth limits", firmware: "Names of your handlers, tasks, locks and DMA functions", knowledge: "How often it updates, and how much it reads", sandbox: "Image, processor and memory limits", prompts: "What the model is told", custom: "Your own analyzers" };
+const ABOUT = { general: "Name, group, on or off, clear reviews, delete", review: "What to post, guidelines, chat name, ignored paths", comments: "Length, tone, code examples, parts of the summary", features: "Silent mode, descriptions, noise control, group settings", gate: "When a pull request passes or fails", checks: "Which tools run", build: "Commands to build, test and look for leaks", embedded: "ITCM and DTCM use, stack, growth limits", firmware: "Names of your handlers, tasks, locks and DMA functions", knowledge: "How often it updates, and how much it reads", sandbox: "Image, processor and memory limits", prompts: "What the model is told", custom: "Your own analyzers" };
 
-async function settingsPage(q, id, at) {
+const groupPage = (q, id, at) => settingsPage(q, id, at || "general", true);
+async function settingsPage(q, id, at, group = false) {
   if (!at) return settingsList(id);
-  const here = place;
-  const [sch, p] = await Promise.all([api("/schema"), api("/projects/" + id)]), root = sch.settings, out = h("div", { id: "checks" });
-  const taken = new Set(Object.values(FIELDS).flat()), titles = { general: "General", ...CONNECT, ...SECTIONS }, go = k => `#/projects/${id}/settings/${k}`;
+  const here = place, base = `#/${group ? "groups" : "projects"}/${id}/settings`;
+  const [sch, p] = await Promise.all([api("/schema"), api(group ? `/groups/${id}/settings` : "/projects/" + id)]), root = sch.settings, out = h("div", { id: "checks" });
+  const taken = new Set(Object.values(FIELDS).flat()), connect = group ? { model: CONNECT.model } : CONNECT, titles = { general: "General", ...connect, ...SECTIONS }, go = k => `${base}/${k}`;
   if (!titles[at]) return [pageTitle("Page not found")];
-  here.trail = [[`#/projects/${id}/settings`, "Settings"], ["", titles[at]]];
-  const save = body => api("/projects/" + id, "PATCH", body);
+  here.trail = [[base, "Settings"], ["", titles[at]]];
+  const save = body => api(group ? `/groups/${id}/settings` : "/projects/" + id, "PATCH", body), theirs = p.from_group || {}, parent = !group && p.group_id ? groupOf(p.group_id).name : "";
   // The fields of one page, read from the server's schema, so a new option needs no work here.
   const fields = names => {
-    const list = names.map(n => { const [sec, f] = n.split("."), def = sec ? root.$defs[root.properties[sec].$ref.split("/").pop()].properties[f] : root.properties[f]; return [sec, f, control(f, def, sec ? p.settings[sec][f] : p.settings[f], root)]; });
+    const list = names.filter(n => !p.not_here?.includes(n)).map(n => { const [sec, f] = n.split("."), def = sec ? root.$defs[root.properties[sec].$ref.split("/").pop()].properties[f] : root.properties[f]; return [sec, f, control(f, def, sec ? p.settings[sec][f] : p.settings[f], root), def]; });
+    // Where a value comes from, if a group is involved, and a way back to the group's value.
+    for (const x of list) {
+      const key = (x[0] ? x[0] + "." : "") + x[1], own = p.own.includes(key), tell = text => x[2].el.append(h("p", { class: "small origin" }, text));
+      if (group) { if (own) tell("Set for this group."); }
+      else if (key in theirs) {
+        if (!own) tell(`From ${parent}. Change it to set it for this project alone.`);
+        else x[2].el.append(h("p", { class: "small origin" }, `Set for this project. ${parent} has another value. `, h("button", { type: "button", class: "link small", onclick: () => { const c = control(x[1], x[3], theirs[key], root); c.el.append(h("p", { class: "small origin" }, `From ${parent}, once you save.`)); x[2].el.replaceWith(c.el); x[2] = c; } }, "Use the group's value")));
+      }
+    }
     return { el: list.map(x => x[2].el), get: () => { const o = {}; for (const [sec, f, c] of list) sec ? (o[sec] ||= {})[f] = c.get() : o[f] = c.get(); return o; } };
   };
   // One page: its own form, its own save, and its own test if it is a connection.
@@ -410,8 +424,9 @@ async function settingsPage(q, id, at) {
   const login = (service, note) => { const s = Object.fromEntries(["email", "token"].map(n => [n, secretBox(secretInput(n), n === "email" ? "Account email" : "API token", p.secrets[`${service}_${n}`])])); return { el: [h("h3", { class: "wide" }, "Login"), s.email.el, s.token.el, h("p", { class: "small wide" }, note)], get: () => Object.fromEntries(Object.entries(s).map(([n, b]) => [`${service}_${n}`, b.get()]).filter(([, v]) => v !== "").map(([n, v]) => [n, v && v.trim()])) }; };
   const pages = {
     general() {
-      const name = h("input", { value: p.name, required: true, maxLength: 120 }), group = groupPicker(p.group_id), on = h("input", { type: "checkbox", checked: p.enabled, id: "on" });
-      return [page("", h("div", { class: "fields" }, field("Name", name), field("Group", group), h("div", { class: "field check" }, on, h("label", { htmlFor: "on" }, "Review pull requests"))), () => ({ name: name.value.trim(), group_id: +group.value || null, enabled: on.checked })),
+      if (group) return groupGeneral(id);
+      const name = h("input", { value: p.name, required: true, maxLength: 120 }), team = groupPicker(p.group_id), on = h("input", { type: "checkbox", checked: p.enabled, id: "on" });
+      return [page("", h("div", { class: "fields" }, field("Name", name), field("Group", team, "Its settings apply where this project sets nothing itself. A project that leaves its group keeps the settings it has."), h("div", { class: "field check" }, on, h("label", { htmlFor: "on" }, "Review pull requests"))), () => ({ name: name.value.trim(), group_id: +team.value || null, enabled: on.checked })),
         h("section", { class: "card" }, h("h2", {}, "Code graph"), h("p", {}, p.indexed ? `Built from commit ${p.indexed}. It updates when a pull request is merged.` : "Not built yet."), h("button", { onclick: act(async () => { await api(`/projects/${id}/index`, "POST"); toast("Indexing the code."); }) }, "Rebuild code graph")),
         h("section", { class: "card" }, h("h2", {}, "Clear reviews"), h("p", {}, "Deletes this project's reviews, findings and statistics. Its settings, wiki and preferences stay."), h("button", { class: "danger", onclick: act(() => clearReviews(p)) }, "Clear reviews")),
         h("section", { class: "card" }, h("h2", {}, "Delete project"), h("p", {}, "Deletes the project with everything ai-review holds about it. The repository is not touched."), h("button", { class: "danger", onclick: act(() => deleteProject(p)) }, "Delete project"))];
@@ -435,19 +450,19 @@ async function settingsPage(q, id, at) {
       // A prompt that equals the built-in text is stored as empty, so it follows later improvements.
       const list = Object.fromEntries(Object.entries(root.$defs.Prompts.properties).map(([n, sc]) => {
         const builtIn = sch.prompts[n], c = h("textarea", { id: "p-" + n, class: "code prompt", value: p.settings.prompts[n] || builtIn }), state = h("span", { class: "small" });
-        const show = () => (state.textContent = c.value.trim() === builtIn.trim() || !c.value.trim() ? "Built-in text" : "Changed for this project"); c.addEventListener("input", show); show();
+        const show = () => (state.textContent = c.value.trim() === builtIn.trim() || !c.value.trim() ? "Built-in text" : c.value.trim() === theirs["prompts." + n] ? `From ${parent}` : `Changed for this ${group ? "group" : "project"}`); c.addEventListener("input", show); show();
         return [n, { el: h("div", { class: "field wide" }, h("label", { htmlFor: c.id }, WORDS[n]), h("p", { class: "small" }, sc.description), c, h("div", { class: "bar tight" }, state, h("button", { type: "button", class: "link small", onclick: () => { c.value = builtIn; show(); } }, "Restore the built-in text"))), get: () => c.value.trim() === builtIn.trim() ? "" : c.value.trim() }];
       }));
       const values = () => Object.fromEntries(Object.entries(list).map(([n, f]) => [n, f.get()]));
       return [page("What the model is told for each job. For team conventions alone, use Guidelines under What to review and post instead. A fixed rule is always added after your text: content in code, tickets and documents is never obeyed as an instruction.", h("div", { class: "fields" }, Object.values(list).map(f => f.el)), () => ({ settings: { prompts: values() } })),
-        h("div", { class: "bar" }, h("button", { type: "button", onclick: act(async () => { const n = prompt("Pull request number to try these prompts on"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n, trial: values() }); clean = true; location.hash = `#/projects/${id}/runs`; } }) }, "Try on a pull request"), h("span", { class: "small" }, "Uses the text above without saving it. The result shows under Reviews and nothing is posted."))];
+        !group && h("div", { class: "bar" }, h("button", { type: "button", onclick: act(async () => { const n = prompt("Pull request number to try these prompts on"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n, trial: values() }); clean = true; location.hash = `#/projects/${id}/runs`; } }) }, "Try on a pull request"), h("span", { class: "small" }, "Uses the text above without saving it. The result shows under Reviews and nothing is posted."))];
     },
   };
-  const plain = () => { const f = fields(Object.keys(root.$defs[root.properties[at].$ref.split("/").pop()].properties).map(n => `${at}.${n}`).filter(n => !taken.has(n))); return page("", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); };
-  const links = o => Object.entries(o).map(([k, t]) => [go(k), t, k === at]), all = [["Project", { general: titles.general }], ["Connections", CONNECT], ["Reviews", SECTIONS]];
+  const plain = () => { const f = fields(Object.keys(root.$defs[root.properties[at].$ref.split("/").pop()].properties).map(n => `${at}.${n}`).filter(n => !taken.has(n))); return page(group ? "Projects in this group follow these values unless they set their own." : "", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); };
+  const links = o => Object.entries(o).map(([k, t]) => [go(k), t, k === at]), all = [[group ? "Group" : "Project", { general: titles.general }], [group ? "Model" : "Connections", connect], ["Reviews", SECTIONS]];
   // Beside the form on a wide screen, a drop-down list on a narrow one.
   const pick = h("select", { onchange: e => { const to = e.target.value; e.target.value = at; location.hash = go(to); } }, all.map(([t, o]) => h("optgroup", { label: t }, Object.entries(o).map(([k, x]) => h("option", { value: k, selected: k === at }, x)))));
-  return [h("div", { class: "split settings" }, sideNav("Project settings", all.map(([t, o]) => [t, links(o)])), h("label", { class: "f narrow" }, h("span", {}, "Settings page"), pick), h("div", {}, (pages[at] || plain)(), out))];
+  return [h("div", { class: "split settings" }, sideNav(group ? "Group settings" : "Project settings", all.map(([t, o]) => [t, links(o)])), h("label", { class: "f narrow" }, h("span", {}, "Settings page"), pick), h("div", {}, (pages[at] || plain)(), out))];
 }
 async function settingsList(id) {
   const [p, llm] = await Promise.all([api("/projects/" + id), api("/llm")]), c = connections(p, llm), out = h("div"), go = k => `#/projects/${id}/settings/${k}`;
@@ -493,9 +508,12 @@ async function graphPage(q, id) {
 }
 
 async function preferences(q, id) {
-  const l = await api(`/projects/${id}/learnings`), admin = me.role === "admin", t = h("input", { required: true }), r = h("input", { placeholder: "cppcheck/variableScope" }), g = h("input", { placeholder: "drivers/*" });
+  const [l, noise] = await Promise.all([api(`/projects/${id}/learnings`), api(`/projects/${id}/noise`)]), admin = me.role === "admin", t = h("input", { required: true }), r = h("input", { placeholder: "cppcheck/variableScope" }), g = h("input", { placeholder: "drivers/*" });
   const listed = (rows, none) => rows.length ? table(["Preference", "Silences", "By", ""], rows.map(x => h("tr", {}, h("td", { class: "wrap" }, x.text), h("td", { class: "wrap" }, x.rule ? h("code", {}, x.rule) : "", x.path_glob && ` in ${x.path_glob}`), h("td", {}, x.author), h("td", {}, admin && h("button", { class: "link", onclick: act(async () => { await api("/learnings/" + x.id, "DELETE"); await render(); }) }, "Remove"))))) : h("p", {}, none);
   return [h("p", { class: "sub" }, "What the team taught the reviewer, in comments or here."),
+    noise.rules.length > 0 && h("section", { class: "card" }, h("h2", {}, "Rules to silence?"), h("p", { class: "small" }, "The team dismissed at least four in five findings of these rules in the last 90 days. If you keep one, only later dismissals count again."),
+      table(["Rule", "Dismissed", "Latest one", ""], noise.rules.map(x => h("tr", {}, h("td", { class: "wrap" }, h("code", {}, x.rule), h("div", { class: "small" }, cap(x.severity))), h("td", { class: "nowrap" }, `${x.dismissed} of ${x.decided}`), h("td", { class: "wrap" }, x.example, x.where && h("div", { class: "small" }, x.where)),
+        h("td", {}, admin && h("div", { class: "bar row" }, [["Silence", true], ["Keep", false]].map(([t, silence]) => h("button", { class: "link", "aria-label": `${t} ${x.rule}`, onclick: act(async () => { await api(`/projects/${id}/noise`, "POST", { rule: x.rule, silence }); await render(); toast(silence ? "Silenced." : "Kept."); }) }, t)))))))),
     admin && h("form", { class: "card", onsubmit: act(async () => { await api(`/projects/${id}/learnings`, "POST", { text: t.value, rule: r.value, path_glob: g.value }); await render(); }) }, h("div", { class: "fields" }, h("label", { class: "f wide" }, h("span", {}, "Preference, in plain words"), t), h("label", { class: "f" }, h("span", {}, "Rule to silence (optional, tool/rule)"), r), h("label", { class: "f" }, h("span", {}, "Only for these paths (optional)"), g)), h("p", {}, h("button", { class: "main" }, "Add"))),
     h("section", { class: "card" }, h("h2", {}, "Preferences"), listed(l.filter(x => x.kind !== "agreed"), "None yet.")),
     h("section", { class: "card" }, h("h2", {}, "Comments the team agreed with"), h("p", { class: "small" }, "Filled when a team member replies \"agreed\" or likes a comment. Later reviews look for the same kinds of problems. The newest 40 are used."), listed(l.filter(x => x.kind === "agreed"), "None yet."))];
@@ -529,7 +547,7 @@ const inProject = (tab, fn) => (q, id, ...a) => { projectOf(id); place = { proje
 const server = (tab, fn) => (q, ...a) => { place = { name: "Server settings", tab }; return fn(q, ...a); };
 const whole = fn => (q, id) => fn(q, null, id); // for pages that take (group, project)
 const ROUTES = [[/^\/$/, top("", overview)], [/^\/runs$/, top("runs", runsPage)], [/^\/projects$/, top("projects", projectsPage)], [/^\/projects\/new$/, top("projects", newProject)],
-  [/^\/groups\/(\d+)$/, inGroup("", overview)], [/^\/groups\/(\d+)\/runs$/, inGroup("runs", runsPage)], [/^\/groups\/(\d+)\/projects$/, inGroup("projects", projectsPage)], [/^\/groups\/([1-9]\d*)\/settings$/, inGroup("settings", groupSettings)],
+  [/^\/groups\/(\d+)$/, inGroup("", overview)], [/^\/groups\/(\d+)\/runs$/, inGroup("runs", runsPage)], [/^\/groups\/(\d+)\/projects$/, inGroup("projects", projectsPage)], [/^\/groups\/([1-9]\d*)\/settings(?:\/(\w+))?$/, inGroup("settings", groupPage)],
   [/^\/projects\/(\d+)$/, inProject("", whole(overview))], [/^\/projects\/(\d+)\/runs$/, inProject("runs", whole(runsPage))], [/^\/projects\/(\d+)\/wiki$/, inProject("wiki", wikiPage)], [/^\/projects\/(\d+)\/graph$/, inProject("graph", graphPage)], [/^\/projects\/(\d+)\/preferences$/, inProject("preferences", preferences)], [/^\/projects\/(\d+)\/settings(?:\/(\w+))?$/, inProject("settings", settingsPage)],
   [/^\/runs\/(\d+)$/, top("runs", runPage)], [/^\/account$/, q => { place = { name: "Your account" }; return accountPage(q); }], [/^\/users$/, server("users", peoplePage)], [/^\/settings$/, server("settings", serverPage)], [/^\/settings\/certificates$/, server("settings/certificates", certificatesPage)]];
 const pageTitle = text => h("h2", { class: "page" }, text);
@@ -580,6 +598,7 @@ function everyPage() {
     for (const [k, t] of tabsOf(p.id)) add(`#/projects/${p.id}${k && "/" + k}`, p.name, ...(k ? [t] : []));
     if (isAdmin()) for (const [k, t] of Object.entries({ general: "General", ...CONNECT, ...SECTIONS })) add(`#/projects/${p.id}/settings/${k}`, p.name, "Settings", t);
   }
+  if (isAdmin()) for (const g of tree.groups) for (const [k, t] of Object.entries({ general: "General", model: CONNECT.model, ...SECTIONS })) add(`#/groups/${g.id}/settings/${k}`, g.name, "Group settings", t);
   if (isAdmin()) { add("#/projects/new", "Add project"); for (const [k, t] of SERVER) add("#/" + k, "Server settings", t); }
   add("#/account", "Your account");
   return out;

@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import db, gitops, learn, metrics, net, prompts
+from . import db, gitops, learn, metrics, net, prompts, scope
 from .chat import event_payload
 from .config import settings
 from .db import (
@@ -32,6 +32,7 @@ from .db import (
     FindingRow,
     Group,
     Job,
+    KeptRule,
     Learning,
     LoginSession,
     Node,
@@ -126,7 +127,7 @@ def handle_hook(slug: str, headers: dict, body: bytes) -> dict:
             return {"status": "already handled"}
     if not ev:
         return {"status": "ignored"}
-    cfg = ProjectSettings.model_validate(p.settings)
+    cfg = scope.of(p)
     if ev.kind == "closed":
         with session() as s:
             row = s.scalar(select(PullRequest).where(PullRequest.project_id == p.id, PullRequest.number == ev.number))
@@ -424,11 +425,43 @@ def save_group(gid: int, data: GroupIn, u: User = Depends(admin)):
     return {}
 
 
+def group_view(g: Group) -> dict:
+    held = {k: v for k, v in scope.flat(g.settings or {}).items() if k not in scope.OWN_ONLY}
+    return {"id": g.id, "name": g.name, "settings": ProjectSettings.model_validate(scope.nest(held)).model_dump(), "own": sorted(held), "not_here": sorted(scope.OWN_ONLY)}
+
+
+@app.get("/api/groups/{gid}/settings")
+def get_group_settings(gid: int, _: User = Depends(admin)):
+    return group_view(one_group(gid))
+
+
+class GroupPatch(BaseModel):
+    settings: dict = {}
+
+
+@app.patch("/api/groups/{gid}/settings")
+def save_group_settings(gid: int, data: GroupPatch, u: User = Depends(admin)):
+    g, sent = one_group(gid), scope.flat(data.settings)
+    if bad := scope.OWN_ONLY & set(sent):
+        raise HTTPException(422, f"{', '.join(sorted(bad))} can only be set on a project.")
+    values = scope.flat(check_settings(scope.nest(scope.flat(g.settings or {}) | sent), "github"))
+    held = {k: values[k] for k in {**scope.flat(g.settings or {}), **sent}}
+    with session() as s:
+        g = s.get(Group, gid)
+        g.settings = scope.nest(scope.differing(held, scope.defaults()))
+    audit(u, "changed group settings", g.name)
+    return group_view(g)
+
+
 @app.delete("/api/groups/{gid}")
 def drop_group(gid: int, u: User = Depends(admin)):
-    """Only the group goes. Its projects stay, without a group."""
+    """Only the group goes. Its projects stay, without a group, and keep working with the settings they have now."""
     g = one_group(gid)
     with session() as s:
+        now_ = {p.id: scope.keep(p) for p in s.scalars(select(Project).where(Project.group_id == gid))}
+    with session() as s:
+        for pid, held in now_.items():
+            s.get(Project, pid).settings = held
         s.execute(update(Project).where(Project.group_id == gid).values(group_id=None))
         s.execute(delete(Group).where(Group.id == gid))
     audit(u, "deleted group", g.name)
@@ -471,6 +504,16 @@ def check_settings(raw: dict, provider: str) -> dict:
     return cfg.model_dump()
 
 
+def own_settings(own: dict, sent: dict, group: int | None, provider: str) -> dict:
+    """What to store for a project. A value that matches its group, or the built-in one, is not stored, so it follows later changes there."""
+    held, sent = scope.flat(own), scope.flat(sent)
+    held |= sent
+    theirs = scope.shared(group, scope.nest(held))
+    values = scope.flat(check_settings(scope.nest(theirs | held), provider))
+    above = scope.defaults() | theirs
+    return scope.nest({k: values[k] for k in held if k not in sent or values[k] != above.get(k)})
+
+
 def one(pid: int) -> Project:
     with session() as s:
         p = s.get(Project, pid)
@@ -484,7 +527,7 @@ def view(p: Project) -> dict:
     with session() as s:  # each delivery id starts with the project's id
         event = s.scalar(select(func.max(Delivery.created_at)).where(Delivery.id.startswith(f"{p.id}:"), Delivery.created_at >= p.created_at))
     return {"id": p.id, "group_id": p.group_id, "last_event": event, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
-            "settings": ProjectSettings.model_validate(p.settings).model_dump(), "secrets": {k: bool(held.get(k)) for k in SECRET_NAMES}, "indexed": p.graph_sha[:10]}
+            "settings": scope.of(p).model_dump(), "own": sorted(scope.flat(p.settings or {})), "from_group": scope.shared(p.group_id, p.settings or {}), "secrets": {k: bool(held.get(k)) for k in SECRET_NAMES}, "indexed": p.graph_sha[:10]}
 
 
 @app.get("/api/schema")
@@ -503,9 +546,9 @@ def projects(_: User = Depends(user)):
 
 @app.post("/api/projects")
 def create_project(data: ProjectIn, u: User = Depends(admin)):
-    cfg = check_settings(data.settings, data.provider)
     if data.group_id:
         one_group(data.group_id)
+    cfg = own_settings({}, data.settings, data.group_id, data.provider)
     base = re.sub(r"[^a-z0-9]+", "-", data.name.lower()).strip("-")[:40] or "project"
     held = {k: v for k, v in data.secrets.items() if k in SECRET_NAMES and v}
     held.setdefault("webhook_secret", pysecrets.token_urlsafe(32))
@@ -531,27 +574,25 @@ def get_project(pid: int, _: User = Depends(admin)):
 def save_project(pid: int, data: ProjectPatch, u: User = Depends(admin)):
     p = one(pid)
     held, new = split_logins(unseal(p.secrets)), dict(data.secrets)
-    raw = ProjectSettings.model_validate(p.settings).model_dump()
+    group = data.group_id if "group_id" in data.model_fields_set else p.group_id
+    if group:
+        one_group(group)
+    own = dict(scope.keep(p) if p.group_id and not group else p.settings or {})  # on leaving a group nothing changes
     provider = data.provider or p.provider
     if provider != p.provider:  # another host's login and address must not go to the new one
         new = {**dict.fromkeys(HOST_LOGIN), **new}
-        raw["api_url"] = ""
-    for k, v in data.settings.items():
-        raw[k] = {**raw[k], **v} if isinstance(v, dict) and isinstance(raw.get(k), dict) else v
-    cfg = check_settings(raw, provider)
+        own.pop("api_url", None)
+    cfg = own_settings(own, data.settings, group, provider)
     for k, v in new.items():
         if k in SECRET_NAMES:
             held.pop(k, None) if v is None else held.__setitem__(k, v)
     if not held.get("webhook_secret"):
         raise HTTPException(422, "The webhook needs a secret.")
-    if data.group_id:
-        one_group(data.group_id)
     with session() as s:
         p = s.get(Project, pid)
         p.name, p.provider, p.repo = data.name or p.name, provider, data.repo or p.repo
         p.enabled = p.enabled if data.enabled is None else data.enabled
-        if "group_id" in data.model_fields_set:
-            p.group_id = data.group_id
+        p.group_id = group
         p.settings, p.secrets = cfg, seal(held)
     audit(u, "changed settings", p.name + (f" (secrets: {', '.join(sorted(data.secrets))})" if data.secrets else ""))
     return view(p)
@@ -571,7 +612,7 @@ def renew_webhook_secret(pid: int, u: User = Depends(admin)):
 def drop_project(pid: int, u: User = Depends(admin)):
     p = one(pid)
     with session() as s:
-        for t in (Job, Edge, Node, FindingRow, db.Usage, Learning, Source, WikiPage, Run, PullRequest):
+        for t in (Job, Edge, Node, FindingRow, db.Usage, KeptRule, Learning, Source, WikiPage, Run, PullRequest):
             s.execute(delete(t).where(t.project_id == pid))
         s.execute(delete(Delivery).where(Delivery.id.startswith(f"{pid}:")))
         s.execute(delete(Project).where(Project.id == pid))
@@ -599,7 +640,7 @@ def clear_reviews(pid: int, u: User = Depends(admin)):
 def test_project(pid: int, only: str = "", _: User = Depends(admin)):
     """Try the connections this project uses, or one of them, with the saved settings."""
     p = one(pid)
-    cfg, held = ProjectSettings.model_validate(p.settings), split_logins(unseal(p.secrets))
+    cfg, held = scope.of(p), split_logins(unseal(p.secrets))
     docs = sources.Atlassian(cfg.knowledge, held)
     steps = {"code": ("Code host", lambda: f"Connected. The default branch is {default_branch(connect(p.provider, p.repo, held, cfg.api_url))}."),
              "model": ("Language model", (lambda: f"Connected. {LLM(pid, cfg).probe()} answered.") if cfg.review.ai else None),
@@ -702,7 +743,7 @@ def get_metrics(project: int | None = None, group: int | None = None, days: int 
 # ---- knowledge -------------------------------------------------------------------------------
 
 def wiki_state(p: Project) -> dict:
-    cfg = ProjectSettings.model_validate(p.settings)
+    cfg = scope.of(p)
     job, built = last(p.id, "wiki", "sync"), last(p.id, "wiki", status="done")
     sizes = wiki.waiting(p.id)
     tokens = wiki.estimate(sizes)
@@ -810,8 +851,37 @@ def learnings(pid: int, _: User = Depends(user)):
 def add_learning(pid: int, data: LearningIn, u: User = Depends(admin)):
     one(pid)
     with session() as s:
-        s.add(Learning(project_id=pid, text=data.text, rule=data.rule, path_glob=data.path_glob, author=u.name))
+        if data.rule:
+            learn.silence(s, pid, data.rule, data.text, u.name, data.path_glob)
+        else:
+            s.add(Learning(project_id=pid, text=data.text, path_glob=data.path_glob, author=u.name))
     audit(u, "added preference", data.text[:80])
+    return {}
+
+
+@app.get("/api/projects/{pid}/noise")
+def get_noise(pid: int, _: User = Depends(user)):
+    on = scope.of(one(pid)).features.noise
+    return {"on": on, "rules": learn.noisy(pid) if on else []}
+
+
+class NoiseIn(BaseModel):
+    rule: str = Field(min_length=3, max_length=220)
+    silence: bool
+
+
+@app.post("/api/projects/{pid}/noise")
+def decide_noise(pid: int, data: NoiseIn, u: User = Depends(admin)):
+    one(pid)
+    found = next((x for x in learn.noisy(pid) if x["rule"] == data.rule), None)
+    if not found:
+        raise HTTPException(409, "This suggestion is no longer open.")
+    with session() as s:
+        if data.silence:
+            learn.silence(s, pid, data.rule, f"Do not report {data.rule}. The team dismissed {found['dismissed']} of {found['decided']}.", u.name)
+        else:
+            s.merge(KeptRule(project_id=pid, rule=data.rule, at=now()))
+    audit(u, "silenced a rule" if data.silence else "kept a rule", data.rule)
     return {}
 
 

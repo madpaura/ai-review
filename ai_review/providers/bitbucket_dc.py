@@ -89,6 +89,10 @@ class BitbucketDC(Provider):
                 out[cid] = who
         return out
 
+    def describe(self, number: int, title: str, body: str) -> None:
+        d = self.call("GET", self._pr(number))  # an update without the reviewers removes them
+        self.call("PUT", self._pr(number), json={"version": d["version"], "title": title, "description": body, "reviewers": [{"user": {"name": r["user"]["name"]}} for r in d.get("reviewers", [])]})
+
     def status(self, sha: str, state: str, text: str, url: str) -> None:
         self.call("POST", f"/rest/build-status/1.0/commits/{sha}", json={
             "key": "ai-review", "name": "ai-review", "state": {"pending": "INPROGRESS", "success": "SUCCESSFUL"}.get(state, "FAILED"),

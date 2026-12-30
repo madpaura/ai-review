@@ -177,7 +177,7 @@ def test_github_review_chat_and_second_push(world):
     assert len(fake.prompts) == asked and [w["at"] for w in c.get(f"/api/projects/{p['id']}/wiki").json()["pages"]] == written
     assert not agreed(), "a preference that was removed came back"
 
-    m = c.get("/api/metrics").json()
+    m = c.get(f"/api/metrics?project={p['id']}").json()
     assert m["kpi"]["reviews"] == 2 and m["kpi"]["accepted"] == 100 and m["memory"]
 
 

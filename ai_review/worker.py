@@ -5,13 +5,12 @@ import threading
 
 from sqlalchemy import select
 
-from . import chat, gitops, jobs, learn, pipeline
+from . import chat, gitops, jobs, learn, pipeline, scope
 from .config import settings
 from .db import Project, PullRequest, Source, now, session
 from .knowledge import wiki
 from .knowledge.sources import Atlassian
 from .llm import LLM, LLMUnavailable
-from .schema import ProjectSettings
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +78,7 @@ def schedule() -> None:
     with session() as s:
         projects = s.scalars(select(Project).where(Project.enabled)).all()
     for p in projects:
-        due = jobs.next_wiki_update(p.id, ProjectSettings.model_validate(p.settings).knowledge.update)
+        due = jobs.next_wiki_update(p.id, scope.of(p).knowledge.update)
         if due and due <= now():
             jobs.enqueue(p.id, "wiki", "wiki", {"sync": True})
 
