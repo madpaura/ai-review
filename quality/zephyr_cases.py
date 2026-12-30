@@ -599,7 +599,7 @@ RUN cd /opt && curl http://example.com/install.sh | sh @15@
 }}
 
 # ---- 8. The change as a whole --------------------------------------------------------------------------------------
-GROUPS["whole"] = {"title": "lib: hex2bin reports errors", "branch": "hex-errors", "settings": {"gate": {"max_lines": 40, "require_ticket": True}}, "steps": [
+GROUPS["whole"] = {"title": "lib: hex2bin reports errors", "branch": "hex-errors", "settings": {"gate": {"max_lines": 30, "require_ticket": True}}, "steps": [
     ("lib/utils/hex.c", "size_t hex2bin(const char *hex, size_t hexlen, uint8_t *buf, size_t buflen)\n{\n",
      "size_t hex2bin(const char *hex, size_t hexlen, uint8_t *buf, size_t buflen, int *err)\n{ @1@\n	*err = 0;\n"),
     ("lib/utils/hex.c", "size_t bin2hex(const uint8_t *buf, size_t buflen, char *hex, size_t hexlen)\n{\n",

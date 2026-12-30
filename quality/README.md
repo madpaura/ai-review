@@ -46,7 +46,9 @@ The honest number for a bug that nobody prepared for is therefore close to zero 
 
 ### False alarms
 
-100 ordinary commits with 15,600 new or changed lines give 8 comments of medium severity or higher, in 4 commits. Six are right, and two are races that may not be possible because the hardware takes turns with the code. The checks were adjusted on these commits too. FRESH
+100 ordinary commits with 15,600 new or changed lines give 8 comments of medium severity or higher, in 4 commits. Six are right (one of them minor), and two are races that may not be possible because the hardware takes turns with the code. The checks were adjusted on these commits.
+
+40 commits that were not used for that, with 6,200 lines, gave 6 such comments: two right, two unclear races of the same kind, and two wrong ones, which are fixed since then.
 
 Four of the six are still in Zephyr's main branch on that day:
 
