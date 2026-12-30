@@ -72,12 +72,15 @@ def _index(project_id: int, repo: Path, sha: str, quiet: bool, builder) -> dict:
             s.execute(q)
         for chunk in _chunks(rows, 1000):
             s.execute(insert(Node), chunk)
-        s.flush()
+    # Linking takes minutes on a large repository, so the database is not locked meanwhile. If it stops here, the next index does it again.
+    with session() as s:
         nodes = s.execute(select(Node.id, Node.kind, Node.name, Node.path, Node.refs).where(Node.project_id == project_id)).all()
-        edges = builder.link(nodes)
+    edges = builder.link(nodes)
+    groups = communities([n.id for n in nodes], edges)
+    with session() as s:
+        s.execute(delete(Edge).where(Edge.project_id == project_id))
         for chunk in _chunks([dict(project_id=project_id, src=a, dst=b, kind=k) for a, b, k in edges], 2000):
             s.execute(insert(Edge), chunk)
-        groups = communities([n.id for n in nodes], edges)
         for chunk in _chunks([dict(id=i, community=c) for i, c in groups.items()], 1000):
             s.bulk_update_mappings(Node, chunk)
         s.get(Project, project_id).graph_sha = sha

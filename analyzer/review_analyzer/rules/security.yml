@@ -77,3 +77,23 @@ rules:
     pattern-either:
       - pattern: hashlib.md5(...)
       - pattern: hashlib.sha1(...)
+  - id: workflow-script-injection
+    languages: [yaml]
+    severity: ERROR
+    message: GitHub puts this text into the script before the shell runs it, so whoever writes the title, branch name or comment can run commands in the workflow.
+    metadata: {category: security, fix: 'Pass it through `env:` and use the quoted shell variable, e.g. `"$TITLE"`.'}
+    patterns:
+      - pattern-inside: |
+          steps: [...]
+      - pattern: "run: $SCRIPT"
+      - metavariable-regex:
+          metavariable: $SCRIPT
+          regex: '(?s).*\$\{\{\s*(github\.event\.(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages)[\w.*\[\]]*\.(title|body|message|ref|label|name|email|page_name|default_branch)|github\.head_ref)\s*\}\}.*'
+  - id: download-piped-to-shell
+    languages: [generic]
+    severity: ERROR
+    message: This runs whatever the server sends, with no check that it is the expected file.
+    metadata: {category: security, fix: 'Download it, compare its checksum with a known value, then run it.'}
+    pattern-regex: '(?m)^[^#\n]*\b(curl|wget)\b[^|\n;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b'
+    paths:
+      include: ['*.sh', '*.bash', 'Dockerfile*', '*.Dockerfile', '*.yml', '*.yaml', 'Makefile', '*.mk']

@@ -49,7 +49,7 @@ class BitbucketDC(Provider):
         out = []
         for i in items:
             body = i.body + (f"\n\n{diff_block(i)}" if i.suggestion is not None else "") + f"\n\n{SIGN}"
-            anchor = {"path": i.path, "line": i.end_line, "lineType": "ADDED", "fileType": "TO", "diffType": "EFFECTIVE"}
+            anchor = {"path": i.path, "line": i.end_line, "lineType": "ADDED" if i.changed else "CONTEXT", "fileType": "TO", "diffType": "EFFECTIVE"}
             out.append(str(self.call("POST", self._pr(pr.number) + "/comments", json={"text": body, "anchor": anchor})["id"]))
         return out
 

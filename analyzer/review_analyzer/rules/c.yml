@@ -16,34 +16,111 @@ rules:
     message: The format string is not a constant, so its content can read or write memory.
     metadata: {category: security, fix: 'Use `printf("%s", text)`.'}
     patterns:
-      - pattern: printf($X)
-      - pattern-not: printf("...")
+      - pattern-either:
+          - pattern: printf($X)
+          - pattern: printk($X)
+          - pattern: fprintf($F, $X)
+          - pattern: snprintf($D, $N, $X)
+          - pattern: snprintk($D, $N, $X)
+          - pattern: syslog($P, $X)
+      - metavariable-regex: {metavariable: $X, regex: '^[a-z_][\w.>\[\]-]*$'}
   - id: c-alloc-size-multiplication
     languages: [c, cpp]
     severity: WARNING
     message: The multiplication can overflow and allocate less memory than expected.
     metadata: {category: memory, fix: 'Use `calloc(count, size)`, which checks for overflow.'}
     patterns:
-      - pattern: malloc($A * $B)
-      - metavariable-regex: {metavariable: $A, regex: '^(?!sizeof|\d+$).*'}
-      - metavariable-regex: {metavariable: $B, regex: '^(?!\d+$).*'}
+      - pattern-either:
+          - pattern: malloc($A * $B)
+          - pattern: k_malloc($A * $B)
+          - pattern: pvPortMalloc($A * $B)
+      - metavariable-regex: {metavariable: $A, regex: '^(?!sizeof|\d+$|[A-Z_0-9]+$).*'}
+      - metavariable-regex: {metavariable: $B, regex: '^(?!\d+$|[A-Z_0-9]+$).*'}
+  - id: c-alloc-size-without-terminator
+    languages: [c, cpp]
+    severity: ERROR
+    message: This allocates the length of the text without its terminating zero, so copying the text writes one byte too far.
+    metadata: {category: memory, fix: 'Allocate `strlen(text) + 1` bytes.'}
+    pattern-either:
+      - pattern: malloc(strlen($S))
+      - pattern: k_malloc(strlen($S))
+      - pattern: pvPortMalloc(strlen($S))
   - id: c-realloc-same-pointer
     languages: [c, cpp]
     severity: ERROR
     message: If realloc fails, the original pointer is lost and its memory leaks.
     metadata: {category: memory, fix: 'Assign to a temporary, check it for NULL, then overwrite the original pointer.'}
     pattern: $P = realloc($P, ...)
-  - id: isr-blocking-call
+  - id: c-length-from-message
     languages: [c, cpp]
     severity: ERROR
-    message: $F can block or take unbounded time inside an interrupt handler.
-    metadata: {category: embedded, fix: 'Set a flag or queue the work and handle it in a task or the main loop.'}
+    message: The number of bytes to copy comes from the received data itself and is never checked, so a crafted message can overflow the destination.
+    metadata: {category: security, fix: 'Check the length against the size of the destination and the number of bytes received before the copy.'}
     patterns:
+      - pattern-either:
+          - pattern: memcpy($D, $P->$DATA, $P->$LEN)
+          - pattern: memmove($D, $P->$DATA, $P->$LEN)
+      - metavariable-regex: {metavariable: $LEN, regex: '(?i).*(len|size|count|length).*'}
       - pattern-inside: |
-          $R $H(...) { ... }
-      - metavariable-regex: {metavariable: $H, regex: '.*(_IRQHandler|_Handler|_ISR|_isr)$'}
-      - pattern: $F(...)
-      - metavariable-regex: {metavariable: $F, regex: '^(malloc|calloc|realloc|free|printf|puts|sprintf|snprintf|HAL_Delay|vTaskDelay|osDelay|delay_ms|sleep|usleep|xSemaphoreTake|xQueueSend|xQueueReceive|osMutexAcquire|pthread_mutex_lock)$'}
+          $R $FN(...) {
+            ...
+            $P = ($T *)$RAW;
+            ...
+          }
+      - pattern-not-inside: |
+          if (<... $P->$LEN ...>) { ... }
+          ...
+      - pattern-not-inside: |
+          if (<... $P->$LEN ...>) { ... }
+  - id: c-tls-peer-not-verified
+    languages: [c, cpp]
+    severity: ERROR
+    message: TLS accepts any certificate here, so anyone on the network can pose as the server.
+    metadata: {category: security, fix: 'Require verification (`TLS_PEER_VERIFY_REQUIRED` or `MBEDTLS_SSL_VERIFY_REQUIRED`) and add the CA certificate.'}
+    pattern-either:
+      - pattern: $T $V = TLS_PEER_VERIFY_NONE;
+      - pattern: $V = TLS_PEER_VERIFY_NONE;
+      - pattern: mbedtls_ssl_conf_authmode($C, MBEDTLS_SSL_VERIFY_NONE);
+      - pattern: SSL_CTX_set_verify($C, SSL_VERIFY_NONE, ...);
+      - pattern: wolfSSL_CTX_set_verify($C, SSL_VERIFY_NONE, ...);
+  - id: c-weak-random-secret
+    languages: [c, cpp]
+    severity: ERROR
+    message: This generator is predictable, so the secret can be guessed.
+    metadata: {category: security, fix: 'Use a cryptographic source, such as `sys_csrand_get()` or `psa_generate_random()`, and check its result.'}
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $V = <... $G(...) ...>;
+              - pattern: $T $V = <... $G(...) ...>;
+          - metavariable-regex: {metavariable: $V, regex: '(?i).*(token|nonce|secret|passw|passkey|session_?key|salt|challenge|\biv\b|private).*'}
+          - metavariable-regex: {metavariable: $G, regex: '^(rand|random|rand_r|sys_rand32_get|sys_rand16_get|sys_rand8_get|sys_rand64_get)$'}
+      - patterns:
+          - pattern: sys_rand_get($V, ...)
+          - metavariable-regex: {metavariable: $V, regex: '(?i).*(token|nonce|secret|passw|passkey|session_?key|salt|challenge|\biv\b|private).*'}
+  - id: c-secret-in-log
+    languages: [c, cpp]
+    severity: ERROR
+    message: This writes a secret to the log, where anyone who can read the log finds it.
+    metadata: {category: security, fix: 'Leave the value out, or log only its length.'}
+    patterns:
+      - pattern: $F(..., $S, ...)
+      - metavariable-regex: {metavariable: $F, regex: '^(printf|printk|LOG_(ERR|WRN|INF|DBG|HEXDUMP_\w+)|NET_(DBG|INFO|WARN|ERR)|syslog|ESP_LOG[EWID])$'}
+      - metavariable-regex: {metavariable: $S, regex: '(?i)^[\w.>-]*(^|[.>_])(password|passwd|secret|token|private_key|psk|passphrase|session_key)$'}
+  - id: c-mac-compared-with-memcmp
+    languages: [c, cpp]
+    severity: WARNING
+    message: memcmp stops at the first difference, so its timing tells an attacker how much of the value is right.
+    metadata: {category: security, fix: 'Use a comparison that always takes the same time, such as `mbedtls_ct_memcmp()`.'}
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: memcmp($A, $B, ...)
+              - metavariable-regex: {metavariable: $A, regex: '(?i).*(^|[^a-z])(hmac|mac|digest|signature|auth_?tag)([^a-z]|$).*'}
+          - patterns:
+              - pattern: memcmp($A, $B, ...)
+              - metavariable-regex: {metavariable: $B, regex: '(?i).*(^|[^a-z])(hmac|digest|signature|auth_?tag)([^a-z]|$).*'}
+      - pattern-not-regex: '(?i)mac_?addr|eth|lladdr|\b6\b|ETH_ALEN'
   - id: isr-float
     languages: [c, cpp]
     severity: WARNING

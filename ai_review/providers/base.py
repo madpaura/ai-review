@@ -47,6 +47,7 @@ class Inline:
     body: str
     suggestion: str | None = None
     original: list[str] = field(default_factory=list)
+    changed: bool = True  # False for a line that the diff shows but the change did not touch
 
 
 @dataclass

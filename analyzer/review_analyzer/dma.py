@@ -4,11 +4,12 @@ Cortex-M7, M55 and M85, Cortex-R and Cortex-A have a data cache that DMA does no
 """
 from __future__ import annotations
 
+import difflib
 import re
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .cmodel import BARRIER, C_EXT, Arg, Func, Program, Var, flat, join
+from .cmodel import BARRIER, C_EXT, Arg, Func, Program, Var, flat, join, read_file
 from .common import Ctx, Finding
 from .embedded import find_regions
 from .races import program
@@ -29,9 +30,11 @@ ALIGNED = re.compile(r"aligned\s*\(\s*([^()]*(?:\([^()]*\))?[^()]*)\)|__ALIGNED\
 STARTS = [  # (name, what the DMA does with which argument)
     (re.compile(r"^HAL_\w*TransmitReceive\w*_DMA$|^HAL_\w*TxRx\w*DMA"), (("tx", 1), ("rx", 2))),
     (re.compile(r"^HAL_DMA_Start(_IT)?$"), (("tx", 1), ("rx", 2))),
+    (re.compile(r"^dma_reload$"), (("tx", 2), ("rx", 3))),
     (re.compile(r"^HAL_(DAC|TIM|HRTIM|LPTIM)\w*_Start\w*_DMA$|^HAL_\w*(Transmit|Write|Send|OUT_\w*Start|Accumulate)\w*_DMA$"), (("tx", None),)),
     (re.compile(r"^HAL_(ADC|ADCEx|DCMI|DFSDM|MDF)\w*_Start\w*DMA$|^HAL_TIM\w*IC_Start_DMA$|^HAL_\w*(Receive|Read)\w*_DMA$"), (("rx", None),)),
 ]
+ZEPHYR_CONFIG = re.compile(r"(->|\.)(source|dest)_address$")
 NOT_A_START = re.compile(r"init|config|setup|callback|handler|irq|isr|clear|flag|enable|disable|stop|abort|wait|busy|status|poll|free|alloc|complete|done|error|remaining|is_|get|cmd$|deinit|addr|count|set_|size", re.I)
 WAITS = re.compile(r"wait|poll|take|pend|join|delay|acquire|complete|k_sem|busy|notify|event|stop|abort", re.I)
 
@@ -44,6 +47,7 @@ class Use:
     line: int
     index: int
     through: str = ""
+    vague: bool = False  # an operation on a buffer that cannot be told
     guess: bool = False  # known only by a name such as spi_dma_write
 
 
@@ -79,25 +83,26 @@ class Dma:
                 out += [Use(k, Arg(f.params[0], f.params[0]) if by_line else Arg("*"), it[2], i) for k in kinds]
             elif it[0] == "point":
                 if self.data(f, it[2]):
-                    out.append(Use("any", it[2], it[3], i, it[1]))
+                    m = ZEPHYR_CONFIG.search(it[1])
+                    out.append(Use(("tx" if m[2] == "source" else "rx") if m else "any", it[2], it[3], i, it[1]))
             elif it[0] == "call" and it[1]:
                 name, args, ln = it[1], it[2], it[3]
                 kinds = self.ops(name)
                 if kinds:
                     hit = next((a for a in args if a.base and self.data(f, a)), Arg("*"))
-                    out += [Use(k, hit, ln, i, name) for k in kinds]
+                    out += [Use(k, hit, ln, i, name, hit.text == "*" and bool(args)) for k in kinds]
                     continue
                 g = self.p.callee(f, name)
                 inner = self.uses(g, depth + 1) if g and depth < 5 and g.key != f.key else []
                 carried = [u for u in inner if u.arg.base in g.params or (u.arg.text == "*" and u.kind in ("clean", "inv"))] if g else []
                 for u in carried:
                     if u.arg.text == "*":
-                        out.append(Use(u.kind, u.arg, ln, i, name))
+                        out.append(Use(u.kind, u.arg, ln, i, name, u.vague))
                         continue
                     n = g.params.index(u.arg.base)
                     if n < len(args) and args[n].base:
                         a = args[n]
-                        out.append(Use(u.kind, Arg(a.text, a.base, join(a, u.arg.path) if u.arg.path else a.path, a.addr), ln, i, name, u.guess))
+                        out.append(Use(u.kind, Arg(a.text, a.base, join(a, u.arg.path) if u.arg.path else a.path, a.addr), ln, i, name, guess=u.guess))
                 if not any(u.kind in ("tx", "rx", "any") for u in carried):
                     out += self.start(f, name, args, ln, i)
         return out
@@ -115,7 +120,7 @@ class Dma:
             tx, rx = re.search(r"(^|_|[a-z])(tx|transmit|write|send)", name, re.I), re.search(r"(^|_|[a-z])(rx|receive|read|recv)", name, re.I)
             a = next((a for a in args if self.data(f, a)), None)
             if a and bool(tx) != bool(rx):
-                return [Use("tx" if tx else "rx", a, ln, i, name, True)]
+                return [Use("tx" if tx else "rx", a, ln, i, name, guess=True)]
         return []
 
     def data(self, f: Func, a: Arg) -> bool:
@@ -167,12 +172,14 @@ def dma_safety(ctx: Ctx):
 
     # Everything the whole program does to each buffer.
     touched: dict[str, list[tuple[Func, Use]]] = defaultdict(list)
-    whole: set[str] = set()
+    whole: dict[str, set[str]] = {"clean": set(), "inv": set()}  # files with an operation on everything, or on a buffer that cannot be told
     for k, us in uses.items():
         f = p.funcs[k]
         for u in us:
             if u.arg.text == "*":
-                whole.add(u.kind)
+                if d.ops(f.name) and not u.vague and not p.callers_of(k):
+                    continue  # a library's "clean everything" that nobody calls
+                whole.setdefault(u.kind, set()).add(f.path if u.vague else "")
                 continue
             kind, key, _ = p.where(f, u.arg.base, u.arg.path)
             if kind == "global":
@@ -189,9 +196,10 @@ def dma_safety(ctx: Ctx):
                         handed.add(p.where(f, a.base, a.path)[1])
 
     if has_cache:
+        upkeep_removed(ctx, p, d)
         for key, us in touched.items():
             v = p.vars.get(key)
-            if v is None or v.const or v.pointer or uncached(v):
+            if v is None or v.const or v.pointer or key[0] == "@" or uncached(v):
                 continue
             check_buffer(ctx, p, d, key, v, us, uses, line, whole, key in written or key in handed)
         for f in p.funcs.values():
@@ -199,6 +207,43 @@ def dma_safety(ctx: Ctx):
             invalidate_all(ctx, f)
     ctx.metrics["dma"] = {"buffers": sum(1 for us in touched.values() if any(u.kind in ("tx", "rx", "any") for _, u in us)), "cache_line": line if has_cache else 0}
     return p.note()
+
+
+def upkeep_removed(ctx: Ctx, p: Program, d: Dma) -> None:
+    """The change takes a cache clean or invalidate out of code that still does the transfer."""
+    if ctx.base is None:
+        return
+    for path in ctx.files(*C_EXT):
+        if not (ctx.base / path).is_file() or (ctx.base / path).is_symlink():
+            continue
+        def count(funcs):  # noqa: E301
+            out: dict[str, dict[str, list[int]]] = {}
+            for f in funcs:
+                got = out.setdefault(f.name, {"clean": [], "inv": []})
+                for it in flat(f.body):
+                    if it[0] == "call" and it[1]:
+                        for k in d.ops(it[1]):
+                            got[k].append(it[3])
+            return out
+        now_funcs = [f for m in p.files if m.path == path for f in m.funcs]
+        was, now = count(read_file(ctx.base, path).funcs), count(now_funcs)
+        for f in now_funcs:
+            for kind in ("clean", "inv"):
+                gone = len(was.get(f.name, {}).get(kind, ())) - len(now[f.name][kind])
+                moved = sum(len(x[kind]) for x in now.values()) >= sum(len(x[kind]) for x in was.values())
+                dma = [it[3] for it in flat(f.body) if it[0] == "call" and re.search(r"dma", it[1] or "", re.I)] + [it[3] for it in flat(f.body) if it[0] == "point"]
+                if gone <= 0 or moved or not dma:
+                    continue
+                at = next((ln for ln in dma if ctx.touches(path, ln)), None) or min(dma, key=lambda ln: min((abs(ln - b) for b in removed_at(ctx, path)), default=0))
+                ctx.add(Finding("dma-safety", "cache-upkeep-removed", "embedded", "high",
+                                f"This change removes the cache {'clean' if kind == 'clean' else 'invalidate'} in `{f.name}`, which still uses DMA. "
+                                + ("DMA may send old bytes from memory." if kind == "clean" else "The processor may read old bytes after the transfer."), path, at,
+                                fix="Keep the call, or make sure that every buffer that gets here is in non-cacheable memory.", always=True))
+
+
+def removed_at(ctx: Ctx, path: str) -> list[int]:
+    a, b = ((r / path).read_text("utf-8", "replace").split("\n") for r in (ctx.base, ctx.root))
+    return [j1 + 1 for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if tag in ("delete", "replace")]
 
 
 def default_ram_is_tcm(ctx: Ctx) -> bool:
@@ -218,7 +263,7 @@ def default_ram_is_tcm(ctx: Ctx) -> bool:
     return found == {True}
 
 
-def check_buffer(ctx: Ctx, p: Program, d: Dma, key: str, v: Var, us: list, uses: dict, line: int, whole: set[str], cpu_writes: bool) -> None:
+def check_buffer(ctx: Ctx, p: Program, d: Dma, key: str, v: Var, us: list, uses: dict, line: int, whole: dict[str, set[str]], cpu_writes: bool) -> None:
     name = v.name.split("::")[-1]
     decl = [(v.path, v.line)]
     starts = [(f, u) for f, u in us if u.kind in ("tx", "rx")]
@@ -232,7 +277,7 @@ def check_buffer(ctx: Ctx, p: Program, d: Dma, key: str, v: Var, us: list, uses:
 
     for f, u in starts:
         here = f"`{f.name}` ({f.path}:{u.line})"
-        if u.kind == "tx" and cpu_writes and "clean" not in whole:
+        if u.kind == "tx" and cpu_writes and not whole["clean"] & {"", f.path}:
             if not cleans:
                 add("missing-cache-clean", "high", f"{here} sends `{name}` with DMA, but nothing writes the data cache back to memory first. DMA may send old bytes.",
                     f"Before the transfer starts:\n```c\n{maintain(p, 'clean', arg, name, line)}\n```\nOr place the buffer in memory that the MPU marks as non-cacheable.", [(f.path, u.line)])
@@ -242,7 +287,7 @@ def check_buffer(ctx: Ctx, p: Program, d: Dma, key: str, v: Var, us: list, uses:
             if late:
                 add("missing-cache-clean", "high", f"`{name}` is written again at {f.path}:{late} after its cache clean and before {here} starts the DMA, so the last bytes may not reach memory.",
                     "Move the cache clean to after the last write.", [(f.path, u.line), (f.path, late)])
-        if u.kind == "rx" and "inv" not in whole and not invs:
+        if u.kind == "rx" and not whole["inv"] & {"", f.path} and not invs:
             add("missing-cache-invalidate", "high", f"{here} receives into `{name}` with DMA, but nothing invalidates the data cache for it. The processor may read old bytes.",
                 f"After the transfer completes and before the first read:\n```c\n{maintain(p, 'inv', arg, name, line)}\n```\nOr place the buffer in memory that the MPU marks as non-cacheable.", [(f.path, u.line)])
             break
@@ -293,6 +338,8 @@ def stack_buffer(ctx: Ctx, f: Func, u: Use, v: Var) -> None:
     if any(it[0] == "wait" or (it[0] == "call" and WAITS.search(it[1] or "")) for it in after):
         return
     if any(it[0] == "wait" for it in flat(f.body)) and WAITS.search(u.through):
+        return
+    if ZEPHYR_CONFIG.search(u.through) and not any(it[0] == "call" and it[1] in ("dma_start", "dma_config") for it in after):
         return
     spot = next(((f.path, ln) for ln in (u.line, v.line) if ctx.touches(f.path, ln)), None)
     if spot:

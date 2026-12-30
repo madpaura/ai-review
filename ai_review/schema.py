@@ -76,6 +76,7 @@ class Checks(Strict):
     dma: bool = Field(True, description="C and C++: DMA buffers with missing cache maintenance, alignment or barriers, or on the stack.")
     misra: bool = Field(False, description="cppcheck's MISRA C addon (reports rule numbers).")
     max_complexity: int = Field(15, ge=1)
+    allocators: list[str] = Field(default_factory=list, description="C and C++: your own functions that allocate and free memory, one pair per line, e.g. pool_alloc pool_free. The usual ones of C, Zephyr, FreeRTOS and RT-Thread are built in.")
 
 
 NAME_PATTERN = re.compile(r"(snake_case|camelCase|PascalCase|UPPER_CASE|Module_PascalCase)|\w*\{(snake_case|camelCase|PascalCase|UPPER_CASE|Module_PascalCase)\}\w*|/.+/")

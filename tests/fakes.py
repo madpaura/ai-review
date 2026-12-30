@@ -127,6 +127,7 @@ class Fake:
         self.next_id, self.ai_turns = 100, 0
         self.reject_batch = self.garble = False
         self.pr = {"title": "FW-7 Filter the sensor input", "body": "Moving average."}
+        self.branch = "FW-7-filter"
         self.private, self.likes = True, {}  # comment id: reactions
         self.openai_calls: list[dict] = []
         self.atlas = Atlas()
@@ -293,7 +294,7 @@ class Fake:
                 if method == "PATCH":
                     self.pr |= d; self.calls.append(("describe", d))
                 return 200, {**self.pr, "user": {"login": "sam"}, "html_url": "https://example.com/pr/1", "draft": False, "state": "open",
-                             "head": {"sha": head, "ref": "FW-7-filter", "repo": {"full_name": "acme/firmware"}}, "base": {"ref": "main"}}
+                             "head": {"sha": head, "ref": self.branch, "repo": {"full_name": "acme/firmware"}}, "base": {"ref": "main"}}
             if p == "":
                 return 200, {"private": self.private}
             if m2 := re.fullmatch(r"/collaborators/(\w+)", p):

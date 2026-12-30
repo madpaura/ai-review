@@ -150,6 +150,7 @@ class Reviewer:
         gitops.export(repo, self.base_sha, self.base)
         self.diffs = [d for d in gitops.diff(repo, self.base_sha, head_sha) if not any(ignored(d.path, g) for g in self.cfg.review.ignore)]
         self.added = {d.path: set(d.added) for d in self.diffs}
+        self.visible = {d.path: d.visible for d in self.diffs}
         if not trial:
             learn.collect(pid, self.cfg, self.host, self.row.id, self.pr.number)
         with session() as s:
@@ -174,6 +175,8 @@ class Reviewer:
 
         touched = kg.touched(self.diffs, self.base, self.head)
         impact = graph.impact(touched, set(self.added) | {d.old_path for d in self.diffs})
+        garbled = {f["path"] for f in found if f["rule"] == "conflict-marker"}  # symbols there cannot be read
+        impact = [i for i in impact if i["path"] not in garbled]
         self.data: dict = {"impact": impact, "reviewers": extras.reviewers(repo, self.base_sha, self.base, self.diffs, self.pr.author)}
         for i in impact:
             found.append(extras.finding("graph", "caller-not-updated", "static", "medium" if i["state"] == "modified" else "high",
@@ -205,7 +208,7 @@ class Reviewer:
 
     def analyse(self) -> list[dict]:
         (self.work / "in").mkdir()
-        changed = {d.path: d.ranges for d in self.diffs if d.added}
+        changed = {d.path: d.ranges for d in self.diffs if d.status not in ("deleted", "binary")}  # a change that only removes lines counts too
         c = self.cfg
         (self.work / "in" / "config.json").write_text(json.dumps({
             "changed": changed, "checks": c.checks.model_dump(), "build": c.build.model_dump(), "embedded": c.embedded.model_dump(), "firmware": c.firmware.model_dump(),
@@ -393,7 +396,7 @@ class Reviewer:
         cfg = self.cfg
         verdict = "fail" if self.metrics.get("incomplete") or any(rank(f["severity"]) >= rank(cfg.gate.fail_on) for f in items) else "pass"
 
-        new = [f for f in items if not f["posted"] and rank(f["severity"]) >= rank(cfg.review.inline_from) and f["line"] in self.added.get(f["path"], ())][: cfg.review.max_inline]
+        new = [f for f in items if not f["posted"] and rank(f["severity"]) >= rank(cfg.review.inline_from) and f["line"] in self.visible.get(f["path"], ())][: cfg.review.max_inline]
         comments = [self.inline(f) for f in new]
         ids = self.host.post_inline(self.pr, comments)
         for f, cid in zip(new, ids, strict=True):
@@ -442,13 +445,14 @@ class Reviewer:
         added = self.added[f["path"]]
         whole = all(n in added for n in range(a, b + 1))  # hosts only accept ranges inside the diff
         text = (gitops.read_file(self.head, f["path"]) or "").split("\n")
-        return Inline(f["path"], a, b if whole else a, render.inline(f | {"suggestion": f["suggestion"] if whole else None}, self.cfg.comments), f["suggestion"] if whole else None, text[a - 1:b])
+        b = b if whole else a
+        return Inline(f["path"], a, b, render.inline(f | {"suggestion": f["suggestion"] if whole else None}, self.cfg.comments), f["suggestion"] if whole else None, text[a - 1:b], b in added)
 
 
 # Which finding names each analyzer step can produce.
 FEEDS = {
     "ruff": {"ruff", "ruff-format"}, "biome": {"biome", "biome-format"}, "secrets": {"detect-secrets"}, "complexity": {"lizard"},
-    "build": {"build", "compiler"}, "tests": {"tests", "asan", "ubsan", "coverage"}, "firmware build": {"build", "compiler"},
+    "clang-tidy (build)": {"clang-tidy"}, "build": {"build", "compiler"}, "tests": {"tests", "asan", "ubsan", "coverage"}, "firmware build": {"build", "compiler"},
 }
 
 
@@ -486,7 +490,7 @@ def tidy(found: list[dict]) -> list[dict]:
     return out
 
 
-TOPICS = [r"leak", r"strcpy|unbounded|no length limit|insecureAPI", r"shell", r"sql", r"null", r"uninit", r"overflow|bounds", r"unused"]
+TOPICS = [r"leak", r"double.?free|freed again|use.?after.?free|dealloc", r"strcpy|unbounded|no length limit|insecureAPI", r"shell", r"sql", r"null", r"uninit", r"overflow|bounds", r"unused"]
 
 
 def merge(found: list[dict]) -> list[dict]:
