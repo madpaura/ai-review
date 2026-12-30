@@ -8,7 +8,7 @@ from .db import Group, Project, session
 from .schema import ProjectSettings
 
 # Tied to one repository and its logins, so a group cannot set them.
-OWN_ONLY = {"api_url", "knowledge.confluence_url", "knowledge.confluence_spaces", "knowledge.jira_url", "knowledge.jira_jql", "features.group_settings"}
+OWN_ONLY = {"api_url", "branch", "knowledge.confluence_url", "knowledge.jira_url", "features.group_settings"}
 
 
 def flat(raw: dict) -> dict:

@@ -1,6 +1,7 @@
 """The language model, with a spending limit per project and every token recorded."""
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from collections.abc import Callable
@@ -67,10 +68,11 @@ def server() -> tuple[LlmServer, str]:
 
 
 class LLM:
-    def __init__(self, project_id: int, cfg: ProjectSettings):
+    def __init__(self, project_id: int, cfg: ProjectSettings, conn: tuple[LlmServer, str] | None = None):
+        """`conn` is a server and key other than the one for reviews. The project's own choice of model does not apply there."""
         self.project_id, self.cfg = project_id, cfg
-        self.server, self.key = server()
-        self.model = cfg.review.model or self.server.model or (settings.default_model if self.server.provider == "anthropic" else "")
+        self.server, self.key = conn or server()
+        self.model = (not conn and cfg.review.model) or self.server.model or (settings.default_model if self.server.provider == "anthropic" else "")
         self._client: anthropic.Anthropic | None = None
 
     def client(self) -> anthropic.Anthropic:
@@ -103,14 +105,15 @@ class LLM:
         self._client = self.client().with_options(max_retries=1, timeout=40)
         return self._send("This is a connection test.", [{"role": "user", "content": "Reply with OK."}], {"effort": "low"}, [], 2000).model
 
-    def run(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None = None, tools: list[Tool] = (), max_turns: int = 16, effort: str = ""):
+    def run(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None = None, tools: list[Tool] = (), max_turns: int = 16, effort: str = "", images: list[bytes] = ()):
         """Let the model work, using read-only tools if given, and return its text or a validated `schema` object."""
         if self.server.provider != "anthropic":
-            return self._run_openai(purpose, system, prompt, schema, tools, max_turns, effort)
+            return self._run_openai(purpose, system, prompt, schema, tools, max_turns, effort, images)
         out: dict = {"effort": effort or self.cfg.review.effort}
         if schema:
             out["format"] = {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
-        messages: list[dict] = [{"role": "user", "content": prompt}]
+        seen = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(i).decode()}} for i in images]
+        messages: list[dict] = [{"role": "user", "content": [*seen, {"type": "text", "text": prompt}] if seen else prompt}]
         by_name = {t.name: t for t in tools}
         redo = 0
         for turn in range(max_turns + 2):
@@ -167,8 +170,8 @@ class LLM:
         except openai_api.ApiError as e:
             raise LLMUnavailable(str(e)) from e
 
-    def _run_openai(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[Tool], max_turns: int, effort: str):
-        talk = self._talk(system, prompt, schema, tools, effort or self.cfg.review.effort)
+    def _run_openai(self, purpose: str, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[Tool], max_turns: int, effort: str, images: list[bytes] = ()):
+        talk = self._talk(system, prompt, schema, tools, effort or self.cfg.review.effort, images=images)
         by_name = {t.name: t for t in tools}
         redo = 0
         for turn in range(max_turns + 2):

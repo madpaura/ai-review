@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from . import extras, gitops, learn, prompts, render, review, sandbox, scope
+from . import extras, gitops, jobs, learn, prompts, render, review, sandbox, scope
 from .config import settings
 from .db import FindingRow, Learning, Project, PullRequest, Run, WikiPage, now, session
 from .knowledge import graph as kg
@@ -47,10 +47,18 @@ def repo_lock(project_id: int):
 
 
 def index_project(project_id: int) -> dict:
-    p, _, _, host = open_project(project_id)
+    p, cfg, _, host = open_project(project_id)
+    branch = cfg.branch or gitops.default_branch(host)
+    jobs.progress(f"Waiting for the repository, then fetching {branch}", 0, 0)
     with repo_lock(project_id):
-        repo, _, sha = gitops.fetch(project_id, host, branch=gitops.default_branch(host))
-        return kg.index(project_id, repo, sha)
+        jobs.checkpoint()
+        repo, _, sha = gitops.fetch(project_id, host, branch=branch)
+        jobs.note(f"Fetched {branch} at {sha[:10]}.")
+        got = kg.index(project_id, repo, sha)
+        with session() as s:
+            s.get(Project, project_id).graph_branch = branch
+    jobs.note(", ".join(f"{v} {k}" for k, v in got.items() if isinstance(v, int)) + ".")
+    return got
 
 
 def upsert_pr(project_id: int, pr: PR) -> PullRequest:
@@ -80,7 +88,7 @@ def review_pr(project_id: int, number: int, forced: bool = False, trial: dict | 
         done = s.scalar(select(Run.id).where(Run.pr_id == row.id, Run.head_sha == pr.head_sha, Run.status == "done"))
         if done and not forced:
             return None  # e.g. only the title was edited
-        run = Run(project_id=project_id, pr_id=row.id, head_sha=pr.head_sha, summary={"trial": True} if trial is not None else {})
+        run = Run(project_id=project_id, pr_id=row.id, job_id=jobs.current() or None, head_sha=pr.head_sha, summary={"trial": True} if trial is not None else {})
         s.add(run)
         s.flush()
     link = f"{settings.public_url}/#/runs/{run.id}"
@@ -90,6 +98,14 @@ def review_pr(project_id: int, number: int, forced: bool = False, trial: dict | 
     try:
         Reviewer(p, cfg, secrets, host, pr, row, run.id, work).go(trial is not None)
         return run.id
+    except jobs.Stopped:
+        with session() as s:
+            r = s.get(Run, run.id)
+            if r:
+                r.status, r.finished_at = "cancelled", now()
+        if cfg.gate.enabled:
+            host.status(pr.head_sha, "failure", "The review was cancelled.", link)
+        raise
     except Exception as e:
         log.exception("run %s failed", run.id)
         with session() as s:
@@ -117,11 +133,18 @@ class Reviewer:
     def go(self, trial: bool = False) -> None:
         t0 = time.time()
         pid = self.project.id
+        self.step(0, "Fetching the code")
         with repo_lock(pid):
             repo, self.base_sha, head_sha = gitops.fetch(pid, self.host, self.pr)
             self.pr.head_sha = head_sha
             tip = gitops.git(["rev-parse", f"refs/ai-review/base/{self.pr.base_ref}"], repo).strip()
-            kg.index(pid, repo, tip)
+            with session() as s:
+                was, home = s.execute(select(Project.graph_sha, Project.graph_branch).where(Project.id == pid)).one()
+            home = self.cfg.branch or home
+            kg.index(pid, repo, tip, quiet=True)
+            graph = kg.Graph(pid)
+            if was and home and home != self.pr.base_ref:  # the project's graph stays on its own branch
+                kg.index(pid, repo, was, quiet=True)
         self.head, self.base = self.work / "head", self.work / "base"
         gitops.export(repo, head_sha, self.head)
         gitops.export(repo, self.base_sha, self.base)
@@ -132,7 +155,11 @@ class Reviewer:
         with session() as s:
             self.learnings = list(s.scalars(select(Learning).where(Learning.project_id == pid).order_by(Learning.id)))
 
+        jobs.note(f"{len(self.diffs)} changed files between {self.base_sha[:10]} and {head_sha[:10]}.")
+
+        self.step(1, "Running the checks")
         found = self.analyse()
+        self.step(2, "Looking up dependencies and callers")
         deps, tool = extras.dependencies(self.diffs, self.base, self.head) if self.cfg.checks.dependencies else ([], {"name": "dependencies", "status": "off", "detail": ""})
         self.note_tool(tool, {"osv"})
         tickets = list(dict.fromkeys(TICKET.findall(f"{self.pr.title} {self.pr.head_ref} {self.pr.body}")))[:5]
@@ -140,7 +167,6 @@ class Reviewer:
         self.ran.add("pull-request")
         found = [f for f in merge(tidy(found)) if not self.silenced(f)]
 
-        graph = kg.Graph(pid)
         touched = kg.touched(self.diffs, self.base, self.head)
         impact = graph.impact(touched, set(self.added) | {d.old_path for d in self.diffs})
         self.data: dict = {"impact": impact, "reviewers": extras.reviewers(repo, self.base_sha, self.base, self.diffs, self.pr.author)}
@@ -152,7 +178,11 @@ class Reviewer:
         for f in found:
             f["fingerprint"] = self.fingerprint(f)
 
+        self.step(3, "The model is reviewing the change")
         found += self.ai(graph, touched, impact, tickets, found)
+        for n in self.notes:
+            jobs.note(n, "warning")
+        self.step(5, "Saving the result" if trial or self.cfg.features.silent else "Posting the result")
         if trial:
             return self.keep_trial(found, t0)
         with session() as s:
@@ -162,6 +192,11 @@ class Reviewer:
         if self.cfg.features.since_last and last and not last.summary.get("silent"):
             self.data["since"] = {"sha": last.head_sha[:10], "run": last.id, "fixed": len(fixed), "new": [f"{p}:{n}" if p and n else p for p, n in self.new_at], "open": self.still_open}
         self.publish(fixed, t0)
+
+    def step(self, n: int, text: str) -> None:
+        jobs.checkpoint()
+        jobs.progress(text, n, 6)
+        jobs.note(text + ".")
 
     def analyse(self) -> list[dict]:
         (self.work / "in").mkdir()
@@ -178,6 +213,8 @@ class Reviewer:
                 phases.append("dynamic")
         out = []
         for phase in phases:
+            jobs.checkpoint()
+            jobs.progress({"static": "Running the static checks", "dynamic": "Building, testing and measuring"}[phase])
             try:
                 r = sandbox.run_phase(phase, self.project.slug, self.run_id, self.work, c)
             except sandbox.SandboxError as e:
@@ -196,6 +233,8 @@ class Reviewer:
 
     def note_tool(self, tool: dict, feeds: set[str]) -> None:
         self.tools.append(tool)
+        if tool["status"] != "off":
+            jobs.note(f"{tool['name']}: {tool['status']}" + (f", {tool['seconds']} s" if tool.get("seconds") else ""), "warning" if tool["status"] in ("failed", "timeout") else "info")
         ran_anyway = tool["name"] in ("build", "tests", "firmware build") or tool["name"].startswith("valgrind: ")
         if tool["status"] in ("ok", "skipped") or (tool["status"] == "failed" and ran_anyway):
             self.ran |= feeds  # a failing build or test is a result; a crashed tool is not
@@ -244,6 +283,9 @@ class Reviewer:
             prompt = review.build_prompt(self.pr, self.diffs, skipped, touched, impact, graph, pages, rules, docs, self.learnings, found, earlier, self.cfg, self.metrics)
             got: review.Review = llm.run("review", prompts.system(self.cfg.prompts, "review", self.cfg.comments), prompt, review.Described if self.cfg.features.describe else review.Review, kit)
             good = [f for f in got.findings if f.path in self.added]
+            jobs.note(f"The model proposed {len(got.findings)} findings.")
+            if good and self.cfg.review.verify:
+                self.step(4, "Double-checking the findings")
             kept = review.verify(llm, good, self.diffs, kit, library) if good and self.cfg.review.verify else good
         except LLMUnavailable as e:
             self.notes.append(f"No AI review in this run: {e}. The tool results below are complete.")

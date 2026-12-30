@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import secrets as pysecrets
+import subprocess
 import threading
 import time
 from collections import defaultdict, deque
@@ -17,12 +18,13 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi import Path as Path_
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import db, gitops, learn, metrics, net, prompts, scope
+from . import db, gitops, jobs, learn, metrics, net, prompts, scope
 from .chat import event_payload
 from .config import settings
 from .db import (
@@ -33,10 +35,13 @@ from .db import (
     FindingRow,
     Group,
     Job,
+    JobLog,
     KeptRule,
     Learning,
     LoginSession,
     Node,
+    Pick,
+    Picture,
     Project,
     PullRequest,
     Run,
@@ -48,12 +53,12 @@ from .db import (
     session,
 )
 from .gitops import GitError, default_branch
-from .jobs import enqueue, last, next_wiki_update
-from .knowledge import sources, wiki
+from .jobs import ACTIVE, enqueue, last, last_read, next_wiki_update
+from .knowledge import pictures, sources, wiki
 from .knowledge.graph import Graph
 from .llm import LLM, LLMUnavailable, price, server
 from .providers import PROVIDERS, ProviderError, address, connect, is_ours
-from .schema import HOST_LOGIN, SECRET_NAMES, LlmServer, ProjectSettings, Prompts, split_logins
+from .schema import HOST_LOGIN, SECRET_NAMES, Images, LlmServer, ProjectSettings, Prompts, split_logins
 from .security import check_password, hash_password, seal, token_hash, unseal, verify_signature
 
 log = logging.getLogger(__name__)
@@ -318,6 +323,53 @@ def test_llm(_: User = Depends(admin)):
     return attempt("Language model", lambda: f"Connected. {LLM(0, ProjectSettings()).probe()} answered.")
 
 
+class ImagesIn(BaseModel):
+    settings: Images
+    keys: dict[str, str | None] = {}  # "vision" and "docling"; empty keeps the saved one, null removes it
+
+
+@app.get("/api/images")
+def get_images(_: User = Depends(admin)):
+    im, held = pictures.setup()
+    return {"settings": im.model_dump(), "schema": Images.model_json_schema(), "keys": {k: bool(held.get(k)) for k in ("vision", "docling")}}
+
+
+@app.put("/api/images")
+def save_images(data: ImagesIn, u: User = Depends(admin)):
+    if data.settings.base_url and not data.settings.model:
+        raise HTTPException(422, "Name the model that reads the pictures.")
+    if bad := set(data.keys) - {"vision", "docling"}:
+        raise HTTPException(422, f"unknown keys: {sorted(bad)}")
+    with session() as s:
+        row = s.get(ServerSettings, 1) or ServerSettings(id=1, llm={}, llm_key="")
+        if data.settings.model_dump() != Images.model_validate(row.images or {}).model_dump() or any(v != "" for v in data.keys.values()):
+            again(s)  # what could not be read before may work now
+        old = Images.model_validate(row.images or {})
+        held = unseal(row.llm_key)
+        for name, url in (("vision", "base_url"), ("docling", "docling_url")):
+            if data.keys.get(name, "") != "":
+                held[name] = (data.keys[name] or "").strip()
+            elif urlsplit(getattr(old, url)).netloc != urlsplit(getattr(data.settings, url)).netloc:
+                held.pop(name, None)  # a key never goes to another server
+        row.images, row.llm_key = data.settings.model_dump(), seal(held)
+        s.add(row)
+    audit(u, "changed how pictures are read")
+    return {}
+
+
+def again(s, pid: int | None = None) -> int:
+    """Let documents with parts that could not be read wait for the next wiki update."""
+    n = 0
+    for x in s.scalars(select(Source).where(Source.unread != "", *([Source.project_id == pid] if pid else []))):
+        x.status, n = "new", n + 1
+    return n
+
+
+@app.post("/api/images/test")
+def test_images(_: User = Depends(admin)):
+    return attempt("Pictures", pictures.check)
+
+
 # ---- certificates ----------------------------------------------------------------------------
 
 class CertIn(BaseModel):
@@ -543,8 +595,9 @@ def one(pid: int) -> Project:
 def view(p: Project) -> dict:
     held = split_logins(unseal(p.secrets))
     with session() as s:  # each delivery id starts with the project's id
+        picked = dict(s.execute(select(Pick.kind, func.count(Pick.id)).where(Pick.project_id == p.id, Pick.mode != "none").group_by(Pick.kind)).all())
         event = s.scalar(select(func.max(Delivery.created_at)).where(Delivery.id.startswith(f"{p.id}:"), Delivery.created_at >= p.created_at))
-    return {"id": p.id, "group_id": p.group_id, "last_event": event, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "clone_url": address.clone_url(p.provider, p.repo, scope.of(p).api_url), "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
+    return {"id": p.id, "group_id": p.group_id, "last_event": event, "picked": picked, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "clone_url": address.clone_url(p.provider, p.repo, scope.of(p).api_url), "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
             "settings": scope.of(p).model_dump(), "own": sorted(scope.flat(p.settings or {})), "from_group": scope.shared(p.group_id, p.settings or {}), "secrets": {k: bool(held.get(k)) for k in SECRET_NAMES}, "indexed": p.graph_sha[:10]}
 
 
@@ -636,7 +689,7 @@ def renew_webhook_secret(pid: int, u: User = Depends(admin)):
 def drop_project(pid: int, u: User = Depends(admin)):
     p = one(pid)
     with session() as s:
-        for t in (Job, Edge, Node, FindingRow, db.Usage, KeptRule, Learning, Source, WikiPage, Run, PullRequest):
+        for t in (Job, Edge, Node, FindingRow, db.Usage, KeptRule, Learning, Source, Pick, Picture, WikiPage, Run, PullRequest):
             s.execute(delete(t).where(t.project_id == pid))
         s.execute(delete(Delivery).where(Delivery.id.startswith(f"{pid}:")))
         s.execute(delete(Project).where(Project.id == pid))
@@ -655,7 +708,7 @@ def clear_reviews(pid: int, u: User = Depends(admin)):
         s.execute(delete(FindingRow).where(FindingRow.project_id == pid))
         n = s.execute(delete(Run).where(Run.project_id == pid)).rowcount
         s.execute(delete(PullRequest).where(PullRequest.project_id == pid, PullRequest.state != "open"))
-        s.execute(delete(Job).where(Job.project_id == pid, Job.kind == "review", Job.status.in_(("done", "failed"))))
+        s.execute(delete(Job).where(Job.project_id == pid, Job.kind == "review", Job.status.in_(("done", "failed", "cancelled"))))
     audit(u, "cleared reviews", f"{p.name} ({n})")
     return {"removed": n}
 
@@ -703,12 +756,72 @@ def start_review(pid: int, data: ReviewIn, u: User = Depends(admin)):
 
 
 @app.post("/api/projects/{pid}/index")
-@app.post("/api/projects/{pid}/sync")
-def start(pid: int, request: Request, _: User = Depends(admin)):
-    kind = request.url.path.rsplit("/", 1)[1]
+def start_index(pid: int, _: User = Depends(admin)):
     one(pid)
-    enqueue(pid, kind, kind)
+    enqueue(pid, "index", "index")
     return {}
+
+
+# ---- jobs ------------------------------------------------------------------------------------
+
+def job_title(j: Job) -> str:
+    n = j.payload.get("number") or (j.payload.get("event") or {}).get("number")
+    return {"review": f"{'Prompt trial' if j.payload.get('trial') else 'Review'} of #{n}", "chat": f"Answer to a comment on #{n}", "likes": f"Reading likes on #{n}", "index": "Code graph",
+            "sync": f"Reading {str(j.payload.get('kind', '')).capitalize()}", "wiki": "Wiki update" if j.payload.get("sync") else "Wiki build"}.get(j.kind, j.kind)
+
+
+def job_view(j: Job | None, project: str = "") -> dict | None:
+    """`state` is the status, or what is about to happen: pausing, cancelling or retrying."""
+    if not j:
+        return None
+    state = {"pause": "pausing", "cancel": "cancelling"}.get(j.wish, "running") if j.status == "running" else "retrying" if j.status == "queued" and j.error else j.status
+    can = {"pause": j.kind == "wiki" and state in ("queued", "running", "retrying"), "resume": state in ("paused", "pausing"), "cancel": state in ("queued", "running", "retrying", "paused", "pausing"),
+           "retry": state in ("failed", "cancelled", "retrying") and j.kind != "chat"}
+    return {"id": j.id, "kind": j.kind, "title": job_title(j), "project_id": j.project_id, "project": project, "state": state, "active": j.status in ("queued", "running"), "step": j.step, "done": j.done, "total": j.total,
+            "error": j.error, "attempts": j.attempts, "at": j.created_at, "started": j.started_at, "finished": j.finished_at, "next_try": j.run_after if state == "retrying" else None, "can": [k for k, v in can.items() if v]}
+
+
+@app.get("/api/jobs")
+def list_jobs(project: int | None = None, group: int | None = None, _: User = Depends(user)):
+    ids = members(project, group)
+    q = select(Job, Project.name).join(Project, Project.id == Job.project_id)
+    q = q if ids is None else q.where(Job.project_id.in_(ids))
+    with session() as s:
+        active = s.execute(q.where(Job.status.in_(ACTIVE)).order_by(Job.id.desc()).limit(200)).all()
+        ended = s.execute(q.where(Job.status.not_in(ACTIVE)).order_by(Job.id.desc()).limit(100)).all()
+    order = {"running": 0, "paused": 1, "queued": 2}
+    return [job_view(j, name) for j, name in [*sorted(active, key=lambda x: (order[x[0].status], x[0].id)), *ended]]
+
+
+@app.get("/api/jobs/{jid}")
+def get_job(jid: int, after: int = 0, _: User = Depends(user)):
+    """A job and the lines of its log after the one with this id: the newest 500 at first."""
+    with session() as s:
+        j = s.get(Job, jid)
+        if not j:
+            raise HTTPException(404, "This job is no longer here.")
+        q = select(JobLog).where(JobLog.job_id == jid, JobLog.id > after)
+        lines = s.scalars(q.order_by(JobLog.id).limit(500)).all() if after else s.scalars(q.order_by(JobLog.id.desc()).limit(500)).all()[::-1]
+        name = s.scalar(select(Project.name).where(Project.id == j.project_id))
+    return {**job_view(j, name), "log": [{"id": x.id, "at": x.at, "level": x.level, "text": x.text} for x in lines]}
+
+
+@app.post("/api/jobs/{jid}/{do}")
+def steer_job(jid: int, do: str = Path_(pattern="^(pause|resume|cancel|retry)$"), u: User = Depends(admin)):
+    with session() as s:
+        j = s.get(Job, jid)
+    if not j or do not in job_view(j)["can"]:
+        raise HTTPException(409, "This is no longer possible. The job has moved on.")
+    if do == "retry" and jobs.now_please(jid):
+        new = jid
+    elif do == "retry":
+        new = enqueue(j.project_id, j.kind, j.key.split(":", 2)[2] if j.key else "", {**j.payload, **({"forced": True} if j.kind == "review" else {})})
+    elif not getattr(jobs, do)(jid):
+        raise HTTPException(409, "This is no longer possible. The job has moved on.")
+    else:
+        new = jid
+    audit(u, {"pause": "paused", "resume": "resumed", "cancel": "cancelled", "retry": "started again"}[do] + " a job", job_title(j))
+    return get_job(new, 0, u)
 
 
 # ---- runs ------------------------------------------------------------------------------------
@@ -734,12 +847,13 @@ def run_detail(rid: int, _: User = Depends(user)):
             raise HTTPException(404, "No such run.")
         pr, p = s.get(PullRequest, r.pr_id), s.get(Project, r.project_id)
         rows = s.scalars(select(FindingRow).where(FindingRow.pr_id == r.pr_id).order_by(FindingRow.id)).all()
+        job = s.get(Job, r.job_id) if r.job_id else None
     trial = bool(r.summary.get("trial"))
     keys = ("id", "tool", "rule", "category", "severity", "path", "line", "end_line", "message", "fix", "suggestion", "status")
     found = [{"status": "open", **{k: f.get(k) for k in keys if k not in ("id", "status")}} for f in r.summary.get("findings", [])] if trial else [{k: getattr(f, k) for k in keys} for f in rows]
     return {"id": r.id, "project": p.name, "project_id": p.id, "number": pr.number, "title": pr.title, "url": pr.url if pr.url.startswith(("https://", "http://")) else "", "author": pr.author, "sha": r.head_sha, "status": r.status,
             "verdict": r.verdict, "summary": {k: v for k, v in r.summary.items() if k != "findings"}, "trial": trial, "tools": r.tools, "metrics": r.metrics, "error": r.error, "at": r.created_at,
-            "findings": found}
+            "findings": found, "job": job_view(job)}
 
 
 class FindingPatch(BaseModel):
@@ -768,13 +882,16 @@ def get_metrics(project: int | None = None, group: int | None = None, days: int 
 
 def wiki_state(p: Project) -> dict:
     cfg = scope.of(p)
-    job, built = last(p.id, "wiki", "sync"), last(p.id, "wiki", status="done")
-    sizes = wiki.waiting(p.id)
-    tokens = wiki.estimate(sizes)
-    rate = price(LLM(p.id, cfg).model, server()[0])
-    return {"job": {"kind": job.kind, "status": job.status, "error": job.error} if job else None, "built_at": built.claimed_at if built else None, "waiting": len(sizes),
-            "tokens": sum(tokens), "cost": round((tokens[0] * rate[0] + tokens[1] * rate[1]) / 1e6, 2) if any(rate) else None,
-            "every": cfg.knowledge.update, "next": next_wiki_update(p.id, cfg.knowledge.update), "remote": bool(cfg.knowledge.confluence_url or (cfg.knowledge.jira_url and cfg.knowledge.jira_jql))}
+    job, built = last(p.id, "wiki"), last(p.id, "wiki", status="done")
+    with session() as s:
+        waiting = s.scalars(select(Source).where(Source.project_id == p.id, Source.status != "compiled")).all()
+        unread = s.scalar(select(func.count(Source.id)).where(Source.project_id == p.id, or_(Source.note != "", Source.unread != "")))
+    sizes, pics = [len(x.text) for x in waiting], pictures.unread(p.id, waiting)
+    tokens, seeing = wiki.estimate(sizes), [n * pics for n in pictures.TOKENS]
+    rate, im = price(LLM(p.id, cfg).model, server()[0]), pictures.setup()[0]
+    return {"job": job_view(job), "built_at": built.finished_at or built.claimed_at if built else None, "waiting": len(sizes), "pictures": pics, "unread": unread,
+            "tokens": sum(tokens) + sum(seeing), "cost": round((tokens[0] * rate[0] + tokens[1] * rate[1] + seeing[0] * im.price_input + seeing[1] * im.price_output) / 1e6, 2) if any(rate) else None,
+            "every": cfg.knowledge.update, "next": next_wiki_update(p.id, cfg.knowledge.update)}
 
 
 @app.post("/api/projects/{pid}/build-wiki")
@@ -782,7 +899,7 @@ def build_wiki(pid: int, u: User = Depends(admin)):
     """Take in the documents that wait. The first time this builds the wiki."""
     p = one(pid)
     if not wiki.waiting(pid):
-        raise HTTPException(422, "No documents are waiting. Add files, or read Confluence and Jira first.")
+        raise HTTPException(422, "No documents are waiting. Add files, or pick pages from Confluence or Jira first.")
     enqueue(pid, "wiki", "wiki")
     audit(u, "started a wiki build", p.name)
     return {}
@@ -794,7 +911,125 @@ def get_wiki(pid: int, _: User = Depends(user)):
     with session() as s:
         src = s.scalars(select(Source).where(Source.project_id == pid).order_by(Source.id.desc())).all()
     return {"build": wiki_state(p), "pages": [{"id": p.id, "slug": p.slug, "title": p.title, "body": p.body, "rules": p.rules, "sources": p.source_ids, "locked": p.locked, "at": p.updated_at} for p in wiki.all_pages(pid).values()],
-            "sources": [{"id": x.id, "kind": x.kind, "title": x.title, "url": x.url if x.url.startswith("http") else "", "status": x.status, "size": len(x.text), "at": x.updated_at} for x in src]}
+            "sources": [{"id": x.id, "kind": x.kind, "title": x.title, "url": x.url if x.url.startswith("http") else "", "status": x.status, "size": len(x.text), "at": x.updated_at, "pictures": len(x.pictures), "note": x.missing} for x in src]}
+
+
+# Confluence and Jira are browsed, picked, read and cleared separately, in the same way.
+SERVICE = Path_(pattern="^(confluence|jira)$")
+
+
+class Item(BaseModel):
+    node: str = Field(min_length=1, max_length=620)
+    title: str = Field("", max_length=500)
+    trail: list[str] = Field(default_factory=list, max_length=100)
+
+
+class PicksIn(BaseModel):
+    items: list[Item] = Field(default_factory=list, max_length=500)
+    mode: str = Field("tree", pattern="^(tree|one)$")
+    dry: bool = False
+
+
+def checked(kind: str, items: list[Item]) -> list[Item]:
+    for i in items:
+        if bad := [x for x in (i.node, *i.trail) if not sources.NODE[kind].fullmatch(x)]:
+            raise HTTPException(422, f"{bad[0][:80]} is not a place in {kind.capitalize()}")
+    return items
+
+
+def service(p: Project, kind: str) -> sources.Atlassian:
+    a = sources.Atlassian(scope.of(p).knowledge, split_logins(unseal(p.secrets)))
+    if not a.site(kind).url:
+        raise HTTPException(409, f"{kind.capitalize()} is not set up. Add its address and token in this project's settings.")
+    return a
+
+
+@app.get("/api/projects/{pid}/browse/{kind}")
+def browse(pid: int, kind: str = SERVICE, node: str = "", _: User = Depends(admin)):
+    """One level of the Confluence or Jira tree, straight from there, with what the wiki has of it."""
+    p = one(pid)
+    if node:
+        checked(kind, [Item(node=node)])
+    a = service(p, kind)
+    try:
+        rows, more = a.children(kind, node)
+    except (RuntimeError, httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError) as e:
+        raise HTTPException(502, (net.reason(e) if not isinstance(e, KeyError | TypeError) else f"{kind.capitalize()} sent an answer in an unknown form")[:600]) from None
+    with session() as s:
+        have = s.execute(select(Source.external_id, Source.status, Source.trail).where(Source.project_id == pid, Source.kind == kind)).all()
+        modes = wiki.modes(s, pid, kind)
+    status, inside = {i: st for i, st, _ in have}, defaultdict(int)
+    for _, _, trail in have:
+        for x in set(trail):
+            inside[x] += 1
+    return {"more": more, "rows": [{**n.view(), "status": status.get(n.id, ""), "inside": inside[n.id], "mode": modes.get(n.id, "")} for n in rows]}
+
+
+@app.get("/api/projects/{pid}/picks/{kind}")
+def get_picks(pid: int, kind: str = SERVICE, _: User = Depends(user)):
+    p = one(pid)
+    job = last_read(pid, kind)
+    with session() as s:
+        rows = s.scalars(select(Pick).where(Pick.project_id == pid, Pick.kind == kind).order_by(Pick.id)).all()
+        docs = s.execute(select(Source.external_id, Source.trail).where(Source.project_id == pid, Source.kind == kind)).all()
+    return {"set_up": bool(getattr(scope.of(p).knowledge, f"{kind}_url")), "job": job_view(job),
+            "picks": [{"node": x.node, "title": x.title or x.node, "trail": x.trail, "mode": x.mode, "note": x.note, "documents": sum(x.node == i or x.node in t for i, t in docs)} for x in rows]}
+
+
+@app.post("/api/projects/{pid}/picks/{kind}")
+def add_picks(pid: int, data: PicksIn, kind: str = SERVICE, u: User = Depends(admin)):
+    """Choose what goes into the wiki, and read it. The documents then wait for a wiki build."""
+    p = one(pid)
+    service(p, kind)
+    if not data.items:
+        raise HTTPException(422, "Tick something first.")
+    for i in checked(kind, data.items):
+        wiki.pick(pid, kind, i.node, i.title, i.trail, data.mode)
+    enqueue(pid, "sync", kind, {"kind": kind})
+    audit(u, f"picked {kind} pages for the wiki", f"{p.name}: {', '.join(i.title or i.node for i in data.items)}"[:500])
+    return {}
+
+
+@app.post("/api/projects/{pid}/clear/{kind}")
+def clear_picks(pid: int, data: PicksIn, kind: str = SERVICE, u: User = Depends(admin)):
+    """Take places out of the wiki, with what it holds from there. Without items, all of Confluence or Jira. Nothing changes there."""
+    p = one(pid)
+    done = wiki.clear(pid, kind, [(i.node, i.title, i.trail) for i in checked(kind, data.items)], data.dry)
+    if not data.dry:
+        audit(u, f"cleared {kind} pages from the wiki", f"{p.name}: {', '.join(i.title or i.node for i in data.items) or 'all'}"[:500])
+    return done
+
+
+@app.post("/api/projects/{pid}/sync/{kind}")
+def start_sync(pid: int, kind: str = SERVICE, _: User = Depends(admin)):
+    service(one(pid), kind)
+    enqueue(pid, "sync", kind, {"kind": kind})
+    return {}
+
+
+@app.post("/api/projects/{pid}/clear-wiki")
+def clear_wiki(pid: int, u: User = Depends(admin)):
+    p = one(pid)
+    wiki.clear_all(pid)
+    audit(u, "cleared the wiki", p.name)
+    return {}
+
+
+@app.post("/api/projects/{pid}/read-pictures")
+def read_pictures(pid: int, _: User = Depends(admin)):
+    one(pid)
+    with session() as s:
+        return {"documents": again(s, pid)}
+
+
+@app.get("/api/sources/{sid}")
+def get_source(sid: int, _: User = Depends(user)):
+    """A document as the model reads it."""
+    with session() as s:
+        x = s.get(Source, sid)
+    if not x:
+        raise HTTPException(404, "This document is no longer here.")
+    return {"id": x.id, "project_id": x.project_id, "kind": x.kind, "title": x.title, "url": x.url if x.url.startswith("http") else "", "note": x.missing, "at": x.updated_at, "text": pictures.shown(x)}
 
 
 @app.post("/api/projects/{pid}/documents")
@@ -813,11 +1048,23 @@ async def upload(pid: int, file: UploadFile, u: User = Depends(admin)):
 
 
 @app.delete("/api/sources/{sid}")
-def drop_source(sid: int, u: User = Depends(admin)):
+def drop_source(sid: int, dry: bool = False, u: User = Depends(admin)):
+    """Remove a document and what the wiki says because of it."""
     with session() as s:
-        s.execute(delete(Source).where(Source.id == sid))
-    audit(u, "removed document", str(sid))
-    return {}
+        x = s.get(Source, sid)
+    if not x:
+        raise HTTPException(404, "This document is no longer here.")
+    if x.kind in ("confluence", "jira"):
+        done = wiki.clear(x.project_id, x.kind, [(x.external_id, x.title, x.trail)], dry)
+    else:
+        with session() as s:
+            wiki.alone(s, x.project_id)
+            done = wiki.forget(s, x.project_id, {sid})
+            if dry:
+                s.rollback()
+    if not dry:
+        audit(u, "removed document", x.title)
+    return done
 
 
 class PageIn(BaseModel):
@@ -851,11 +1098,39 @@ def drop_page(pid: int, slug: str, u: User = Depends(admin)):
 
 @app.get("/api/projects/{pid}/graph")
 def graph_view(pid: int, q: str = "", _: User = Depends(user)):
-    g = Graph(pid)
+    p, g = one(pid), Graph(pid)
     ref = lambda n: {"name": n.name, "kind": n.kind, "path": n.path, "line": n.line}  # noqa: E731
     hits = [n for name, ns in g.by_name.items() if q and q.lower() in name.lower() for n in ns][:20]
-    return {"nodes": len(g.nodes), "edges": sum(len(x) for x in g.out.values()), "groups": g.groups(),
+    return {"job": job_view(last(pid, "index")), "branch": scope.of(p).branch, "built_from": p.graph_branch, "sha": p.graph_sha[:10], "nodes": len(g.nodes), "edges": sum(len(x) for x in g.out.values()), "groups": g.groups(),
             "hits": [{**ref(n), "signature": n.signature, "callers": [ref(c) for c in g.callers(n.id)[:30]], "callees": [ref(c) for c in g.callees(n.id)[:30]]} for n in hits]}
+
+
+@app.get("/api/projects/{pid}/branches")
+def list_branches(pid: int, _: User = Depends(admin)):
+    p = one(pid)
+    cfg = scope.of(p)
+    try:
+        names, default = gitops.branches(connect(p.provider, p.repo, split_logins(unseal(p.secrets)), cfg.api_url))
+    except (ProviderError, GitError, httpx.HTTPError, OSError, subprocess.TimeoutExpired) as e:
+        raise HTTPException(502, net.reason(e)[:600]) from None
+    return {"branches": names, "default": default, "chosen": cfg.branch}
+
+
+class BranchIn(BaseModel):
+    branch: str = Field("", max_length=200, pattern=r"^$|^[^\s~^:?*\[\\-][^\s~^:?*\[\\]*$")
+
+
+@app.put("/api/projects/{pid}/branch")
+def set_branch(pid: int, data: BranchIn, u: User = Depends(admin)):
+    """Choose the branch of the code graph, and build the graph from it."""
+    one(pid)
+    with session() as s:
+        p = s.get(Project, pid)
+        own = {k: v for k, v in (p.settings or {}).items() if k != "branch"}
+        p.settings = {**own, **({"branch": data.branch} if data.branch else {})}
+    enqueue(pid, "index", "index")
+    audit(u, "chose the code graph's branch", f"{p.name}: {data.branch or 'the default one'}")
+    return {}
 
 
 class LearningIn(BaseModel):

@@ -1,6 +1,7 @@
 """Models behind the OpenAI formats: OpenAI's own Responses API, and Chat Completions as most other servers speak it."""
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -66,14 +67,16 @@ class Talk:
     """One exchange with the model. `send` returns its next move, `result` answers a tool call."""
 
     def __init__(self, provider: str, base_url: str, key: str, model: str, system: str, prompt: str, schema: type[BaseModel] | None, tools: list[dict], effort: str,
-                 tries: int = 4, timeout: float = 1200, verify: bool = True):
+                 tries: int = 4, timeout: float = 1200, verify: bool = True, images: list[bytes] = ()):
         self.responses = provider == "openai"
         self.url = (base_url or OPENAI_URL).rstrip("/") + ("/responses" if self.responses else "/chat/completions")
         self.http = net.client(verify, timeout=httpx.Timeout(timeout, connect=15), headers={"Authorization": f"Bearer {key}"} if key else {})
         self.model, self.system, self.effort, self.tries = model, system, effort, tries
         self.tools = [{"name": t["name"], "description": t["description"], "parameters": t["input_schema"]} for t in tools]
         self.schema = strict_schema(schema) if schema else None
-        self.items: list[dict] = [{"role": "user", "content": prompt}]
+        urls = ["data:image/png;base64," + base64.b64encode(i).decode() for i in images]
+        seen = [{"type": "input_image", "image_url": u} if self.responses else {"type": "image_url", "image_url": {"url": u}} for u in urls]
+        self.items: list[dict] = [{"role": "user", "content": [*seen, {"type": "input_text" if self.responses else "text", "text": prompt}] if seen else prompt}]
         self.final = False  # no more lookups
         self.dropped: set[str] = set()
         if self.schema and not self.responses:

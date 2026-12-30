@@ -73,6 +73,7 @@ class Project(Base):
     secrets: Mapped[str] = mapped_column(default="")  # encrypted JSON
     created_at: Mapped[datetime] = mapped_column(default=now)
     graph_sha: Mapped[str] = mapped_column(String(40), default="")
+    graph_branch: Mapped[str] = mapped_column(default="", server_default="")  # the branch the code graph was built from
     group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id", ondelete="SET NULL"))
 
 
@@ -83,12 +84,27 @@ class Job(Base):
     kind: Mapped[str] = mapped_column(String(20))  # review | chat | index | sync | wiki
     key: Mapped[str] = mapped_column(String(200), default="", index=True)
     payload: Mapped[dict] = mapped_column(default=dict)
-    status: Mapped[str] = mapped_column(String(12), default="queued", index=True)
+    status: Mapped[str] = mapped_column(String(12), default="queued", index=True)  # queued | running | paused | done | failed | cancelled
+    wish: Mapped[str] = mapped_column(String(8), default="", server_default="")  # cancel | pause: what a running job should do next
+    step: Mapped[str] = mapped_column(default="", server_default="")  # what it does now
+    done: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    total: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0: not known
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(default="")
     run_after: Mapped[datetime] = mapped_column(default=now)
     claimed_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=now)
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+
+
+class JobLog(Base):
+    __tablename__ = "job_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    level: Mapped[str] = mapped_column(String(8), default="info")  # info | warning | error
+    text: Mapped[str]
+    at: Mapped[datetime] = mapped_column(default=now, index=True)
 
 
 class Delivery(Base):
@@ -121,7 +137,8 @@ class Run(Base):
     pr_id: Mapped[int] = mapped_column(ForeignKey("pull_requests.id", ondelete="CASCADE"), index=True)
     head_sha: Mapped[str] = mapped_column(String(40))
     base_sha: Mapped[str] = mapped_column(String(40), default="")
-    status: Mapped[str] = mapped_column(String(12), default="running")  # running | done | failed
+    status: Mapped[str] = mapped_column(String(12), default="running")  # running | done | failed | cancelled | trial
+    job_id: Mapped[int | None]
     verdict: Mapped[str] = mapped_column(String(10), default="")  # pass | fail
     summary: Mapped[dict] = mapped_column(default=dict)
     tools: Mapped[list] = mapped_column(default=list)
@@ -228,7 +245,43 @@ class Source(Base):
     text: Mapped[str]
     digest: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(12), default="new")  # new | compiled | failed
+    trail: Mapped[list] = mapped_column(default=list, server_default="[]")  # what it lies under in Confluence or Jira, outermost first
+    pictures: Mapped[list] = mapped_column(default=list, server_default="[]")  # id, v(ersion), name and url of each [[image]] in the text
+    note: Mapped[str] = mapped_column(default="", server_default="")  # what could not be read when it was fetched
+    unread: Mapped[str] = mapped_column(default="", server_default="")  # pictures the last wiki build could not read
+
+    @property
+    def missing(self) -> str:
+        return "; ".join(x for x in (self.note, self.unread) if x)
     updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Pick(Base):
+    """What a person chose in the Confluence or Jira tree. The decision nearest to a page counts."""
+    __tablename__ = "picks"
+    __table_args__ = (UniqueConstraint("project_id", "kind", "node"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # confluence | jira
+    node: Mapped[str] = mapped_column(String(1000))  # space:DES, a page id, project:FW, loose:FW, query:<JQL> or an issue key
+    title: Mapped[str] = mapped_column(default="")
+    trail: Mapped[list] = mapped_column(default=list)
+    mode: Mapped[str] = mapped_column(String(4), default="tree")  # tree: with all below it | one: it alone | none: left out
+    note: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Picture(Base):
+    """What a picture shows, in words. Read once per version."""
+    __tablename__ = "pictures"
+    __table_args__ = (UniqueConstraint("project_id", "kind", "ref", "version"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    ref: Mapped[str] = mapped_column(String(100))  # the attachment's id
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    sha: Mapped[str] = mapped_column(String(64), index=True)
+    text: Mapped[str]
 
 
 class WikiPage(Base):
@@ -250,7 +303,8 @@ class ServerSettings(Base):
     __tablename__ = "server_settings"
     id: Mapped[int] = mapped_column(primary_key=True)
     llm: Mapped[dict] = mapped_column(default=dict)
-    llm_key: Mapped[str] = mapped_column(default="")  # encrypted JSON
+    llm_key: Mapped[str] = mapped_column(default="")  # encrypted JSON: a key per provider, and "vision" and "docling"
+    images: Mapped[dict] = mapped_column(default=dict, server_default="{}")
 
 
 class Certificate(Base):
@@ -288,15 +342,31 @@ def init() -> None:
             c.execute(text("SELECT pg_advisory_xact_lock(7201)"))
         there = inspect(c)
         whole = there.has_table("projects") and not (there.has_table("groups") and "settings" in {x["name"] for x in there.get_columns("groups")})
+        typed = there.has_table("projects") and not there.has_table("picks")
         Base.metadata.create_all(c)
         # create_all makes new tables but leaves existing ones alone, so a column added later is added here.
         for table, column, kind in (("projects", "group_id", "INTEGER REFERENCES groups(id) ON DELETE SET NULL"),
                                     ("findings", "agreed_by", "VARCHAR(120) NOT NULL DEFAULT ''"),
                                     ("groups", "settings", "JSON NOT NULL DEFAULT '{}'"),
                                     ("learnings", "kind", "VARCHAR(12) NOT NULL DEFAULT 'note'"),
-                                    ("learnings", "finding_id", "INTEGER REFERENCES findings(id) ON DELETE SET NULL")):
+                                    ("learnings", "finding_id", "INTEGER REFERENCES findings(id) ON DELETE SET NULL"),
+                                    ("sources", "trail", "JSON NOT NULL DEFAULT '[]'"), ("sources", "pictures", "JSON NOT NULL DEFAULT '[]'"), ("sources", "note", "TEXT NOT NULL DEFAULT ''"), ("sources", "unread", "TEXT NOT NULL DEFAULT ''"),
+                                    ("server_settings", "images", "JSON NOT NULL DEFAULT '{}'"),
+                                    ("jobs", "wish", "VARCHAR(8) NOT NULL DEFAULT ''"), ("jobs", "step", "TEXT NOT NULL DEFAULT ''"), ("jobs", "done", "INTEGER NOT NULL DEFAULT 0"), ("jobs", "total", "INTEGER NOT NULL DEFAULT 0"),
+                                    ("jobs", "started_at", "TIMESTAMP"), ("jobs", "finished_at", "TIMESTAMP"), ("runs", "job_id", "INTEGER"), ("projects", "graph_branch", "TEXT NOT NULL DEFAULT ''")):
             if column not in {x["name"] for x in inspect(c).get_columns(table)}:
                 c.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind}"))
+        if typed:  # spaces and a query used to be typed into the settings; now they are picked in the tree
+            for pid, held in c.execute(select(Project.id, Project.settings)).all():
+                know = dict((held or {}).get("knowledge") or {})
+                spaces, jql = know.pop("confluence_spaces", None) or [], know.pop("jira_jql", None) or ""
+                c.execute(update(Project).where(Project.id == pid).values(settings={**{k: v for k, v in (held or {}).items() if k != "knowledge"}, **({"knowledge": know} if know else {})}))
+                new = {"confluence": {f"space:{x}": x for x in spaces}, "jira": {f"query:{jql}": jql} if jql else {}}
+                for kind, nodes in new.items():
+                    for node, title in nodes.items():
+                        c.execute(Pick.__table__.insert().values(project_id=pid, kind=kind, node=node[:1000], title=title, trail=[], mode="tree", note="", created_at=now()))
+                    if len(nodes) == 1:  # with more, the next read tells which page belongs where
+                        c.execute(update(Source).where(Source.project_id == pid, Source.kind == kind).values(trail=list(nodes)))
         if whole:  # projects used to store every setting, which would hide what their group sets
             from .scope import defaults, differing, flat, nest
             for pid, held in c.execute(select(Project.id, Project.settings)).all():

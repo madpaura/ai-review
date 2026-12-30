@@ -37,6 +37,13 @@ services:
       # The path must be the same inside and outside, because the host's Docker mounts it into the review containers.
       - ${AI_REVIEW_DATA_DIR:-/var/lib/ai-review}:${AI_REVIEW_DATA_DIR:-/var/lib/ai-review}
 
+  # Optional, reads words and tables in pictures: docker compose --profile pictures up -d
+  # Then enter http://docling:5001 under Server settings, Pictures. The image is several gigabytes.
+  docling:
+    image: ghcr.io/docling-project/docling-serve-cpu:v1.43.0
+    restart: unless-stopped
+    profiles: [pictures]
+
   # Only builds the image the reviews run in: docker compose build analyzer
   analyzer:
     build: ./analyzer

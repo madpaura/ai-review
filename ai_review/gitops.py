@@ -61,6 +61,13 @@ def fetch(project_id: int, host: Provider, pr: PR | None = None, branch: str = "
     return d, git(["merge-base", tip, head], d).strip(), head
 
 
+def branches(host: Provider) -> tuple[list[str], str]:
+    """All branch names, and the repository's default one."""
+    out = git(["ls-remote", "--symref", host.clone_url(), "HEAD", "refs/heads/*"], header=host.git_header(), timeout=60)
+    m = re.search(r"ref: refs/heads/(\S+)\s+HEAD", out)
+    return sorted(set(re.findall(r"^[0-9a-f]+\s+refs/heads/(\S+)$", out, re.M)), key=str.lower), m[1] if m else ""
+
+
 def default_branch(host: Provider) -> str:
     out = git(["ls-remote", "--symref", host.clone_url(), "HEAD"], header=host.git_header())
     m = re.search(r"ref: refs/heads/(\S+)\s+HEAD", out)
