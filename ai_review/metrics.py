@@ -2,12 +2,25 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from statistics import median
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .db import FindingRow, Project, PullRequest, Run, Usage, now, session
+
+
+def before(projects: list[int] | None, since: datetime, days: int) -> dict:
+    """The same length of time just before, for the numbers that can be compared fairly."""
+    start = since - timedelta(days=days)
+    mine = lambda q, t: q.where(t.project_id.in_(projects)) if projects is not None else q  # noqa: E731
+    with session() as s:
+        done = s.scalars(mine(select(Run).where(Run.created_at >= start, Run.created_at < since, Run.status == "done"), Run)).all()
+        cost = s.scalar(mine(select(func.sum(Usage.cost_usd)).where(Usage.created_at >= start, Usage.created_at < since), Usage))
+        merged = s.scalars(mine(select(PullRequest).where(PullRequest.closed_at >= start, PullRequest.closed_at < since, PullRequest.state == "merged"), PullRequest)).all()
+    return {"reviews": len(done), "pass_rate": round(100 * sum(r.verdict == "pass" for r in done) / len(done)) if done else None,
+            "median_seconds": round(median((r.finished_at - r.created_at).total_seconds() for r in done), 1) if done else None,
+            "median_hours_to_merge": round(median((p.closed_at - p.opened_at).total_seconds() / 3600 for p in merged), 1) if merged else None, "cost": round(cost or 0, 2)}
 
 
 def overview(projects: list[int] | None, days: int) -> dict:
@@ -34,6 +47,7 @@ def overview(projects: list[int] | None, days: int) -> dict:
     for f in fresh:
         rules[(f.tool, f.rule)][f.status] += 1
     done = [r for r in runs if r.status == "done"]
+    held, passed = Counter(r.created_at.strftime("%Y-%m-%d") for r in done), Counter(r.created_at.strftime("%Y-%m-%d") for r in done if r.verdict == "pass")
     took = [(r.finished_at - r.created_at).total_seconds() for r in done]
     closed = Counter(f.status for f in fresh)
     decided = closed["fixed"] + closed["dismissed"]
@@ -54,7 +68,7 @@ def overview(projects: list[int] | None, days: int) -> dict:
     keys = ("reviews", "passed", "failed", "raised", "fixed", "dismissed", "open_blocking", "cost")
     proposed = sum(r.metrics.get("ai_proposed", 0) for r in done)
     return {
-        "days": dates,
+        "days": dates, "before": before(projects, since, days), "reviews": [held[d] for d in dates], "passed": [passed[d] for d in dates],
         "raised": [raised[d] for d in dates], "fixed": [fixed[d] for d in dates], "spend": [round(spend[d], 4) for d in dates],
         "kpi": {
             "reviews": len(done), "failed_runs": sum(r.status == "failed" for r in runs), "pull_requests": len({r.pr_id for r in done}),

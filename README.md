@@ -33,7 +33,7 @@ To update, pull and run step 3 again. Existing projects, logins and reviews are 
 
 The dashboard has three levels: all projects, a group, and a project. Each has its own overview with statistics and its own list of reviews. A group holds projects that belong together, such as those of one team. Add one under **Projects**, and choose a project's group under its **Settings, General**. Deleting a group keeps its projects.
 
-The sidebar lists every group and project, and the tabs show the pages of the one you are in. Press `/` or Ctrl+K and type a few letters to jump to any project, page or setting, such as `flash jira`. A project's **Settings** starts with a list of its connections and which ones still need something.
+The sidebar lists every group and project, with a red dot where the last review failed or asks for changes, and the tabs show the pages of the one you are in. Press Ctrl+K or `/` and type a few letters to jump to any project, page or setting, such as `flash jira`, or to start a review. `J` and `K` move through a list, Enter opens the row, and `?` shows every key. The buttons at the bottom of the sidebar switch between light, dark and what your computer uses. A project's **Settings** starts with a list of its connections and which ones still need something.
 
 | To | Do |
 |---|---|
