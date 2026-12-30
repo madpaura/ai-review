@@ -67,87 +67,164 @@ def read_upload(name: str, data: bytes) -> Doc:
     return Doc("upload", name[:300], PurePosixPath(name).stem.replace("_", " ").replace("-", " "), text)
 
 
+class SignInRefused(RuntimeError):
+    pass
+
+
+# Pages people copy the address from. What comes before them is the site.
+PAGES = {"confluence": r"/(display|pages|spaces|dashboard|login|index|collector|homepage|x|rest|plugins)\b", "jira": r"/(browse|secure|projects|issues|login|plugins|rest|servicedesk|jira/(software|core|servicedesk|your-work|dashboards|projects|for-you)|software|default)\b"}
+
+
+def site_of(url: str, product: str) -> str:
+    """The address of the site, whichever of its pages was entered."""
+    url = url.strip()
+    if not url:
+        return ""
+    u = httpx.URL(url)
+    if u.host.endswith(".atlassian.net"):
+        return f"https://{u.host}" + ("/wiki" if product == "confluence" else "")
+    path = re.split(PAGES[product], u.path, maxsplit=1)[0].rstrip("/")
+    return f"{u.scheme}://{u.netloc.decode()}{path}"
+
+
+class Site:
+    """One Confluence or Jira. Cloud and Data Center differ in how they sign in, so the ways that fit are tried in turn."""
+
+    def __init__(self, product: str, url: str, user: str | None, token: str | None):
+        self.product, self.name = product, product.capitalize()
+        self.url = site_of(url, product)
+        self.user, self.token = (user or "").strip(), (token or "").strip()
+        self.cloud = bool(self.url) and httpx.URL(self.url).host.endswith(".atlassian.net")
+        self.http = net.client(timeout=30, headers={"Accept": "application/json"})
+        self.way: tuple[str, dict] | None = None  # the address and header that worked
+
+    def ways(self):
+        """(address, header) pairs. The token only goes to this site, or for Cloud to Atlassian's own gateway."""
+        if not self.token:
+            yield self.url, {}
+        elif self.cloud:
+            login = {"Authorization": basic(self.user, self.token)}
+            yield self.url, login
+            if gate := self.gateway():  # tokens with scopes work only there
+                yield gate, login
+        else:
+            yield self.url, {"Authorization": f"Bearer {self.token}"}  # a personal access token
+            if self.user:
+                yield self.url, {"Authorization": basic(self.user, self.token)}  # a user name with its password
+
+    def gateway(self) -> str:
+        try:
+            r = self.http.get(f"https://{httpx.URL(self.url).host}/_edge/tenant_info")
+            cid = r.json().get("cloudId", "") if r.status_code == 200 else ""
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return ""
+        return f"https://api.atlassian.com/ex/{self.product}/{cid}" + ("/wiki" if self.product == "confluence" else "") if re.fullmatch(r"[\w-]+", cid) else ""
+
+    def get(self, path: str, missing_ok: bool = False, **params) -> dict | None:
+        if self.cloud and self.token and not self.user:
+            raise SignInRefused(f"{self.name} Cloud needs the email of the Atlassian account that made the token. Enter it next to the token.")
+        r = None
+        for base, login in [self.way] if self.way else self.ways():
+            got = self.http.get(base + path, params=params or None, headers=login)
+            if r is None or got.status_code not in (401, 403):
+                r = got
+            if got.status_code not in (401, 403):
+                self.way = (base, login)
+                break
+        if missing_ok and r.status_code == 404:
+            return None
+        if r.status_code == 401 or (r.status_code == 403 and not self.way):
+            raise SignInRefused(self.refused(r))
+        if 300 <= r.status_code < 400:  # to a sign-in page, or to the address it moved to
+            to = httpx.URL(self.url).join(r.headers.get("location", ""))
+            raise RuntimeError(f"{self.name} sent us on to {to.scheme}://{to.netloc.decode()}{to.path}. If that is a sign-in page, a single sign-on service stands in front of {self.name} and must let API calls to {self.url}/rest/ through. If not, enter that address.")
+        if r.status_code >= 300:
+            raise RuntimeError(f"{self.url}{path.split('?')[0]} returned {r.status_code}: {r.text[:200]}")
+        try:
+            return r.json()
+        except ValueError:
+            raise RuntimeError(f"{self.name} answered with a web page instead of data. Check the address. If it is right, a single sign-on service stands in front of it and must let API calls to {self.url}/rest/ through.") from None
+
+    def refused(self, r: httpx.Response) -> str:
+        browser = "It works in your browser because you are signed in there."
+        why = r.headers.get("x-seraph-loginreason") or r.headers.get("x-authentication-denied-reason") or ""
+        said = f" The server said: {r.status_code} {' '.join(r.text.split())[:160]}" + (f" ({why[:80]})" if why else "")
+        if not self.token:
+            return f"No {self.name} token is saved, and {self.name} does not answer without one. {browser}{said}"
+        if self.cloud:
+            return f"{self.name} refused the email and token. Check that the email is the one of the account that made the token at id.atlassian.com, that the token has not expired, and, if it has scopes, that it can read {self.name}.{said}"
+        where = "8.14" if self.product == "jira" else "7.9"
+        return (f"{self.name} refused the token{', also as a password for ' + self.user if self.user else ''}. {browser} Make a personal access token in {self.name} itself (your profile picture, Settings or Profile, Personal Access Tokens). "
+                f"A token from {'Confluence' if self.product == 'jira' else 'Jira'}, Bitbucket or id.atlassian.com does not work here. Versions before {where} have no such tokens: enter a user name and its password.{said}")
+
+
 class Atlassian:
-    """Works with Cloud and with Data Center, which differ in paths, paging and sign-in."""
+    """Works with Cloud and with Data Center, which differ in paths and paging."""
 
     def __init__(self, cfg: Knowledge, secrets: dict):
         self.cfg = cfg
-        self.http, self.jira_http = (self.client(secrets.get(f"{x}_email"), secrets.get(f"{x}_token")) for x in ("confluence", "jira"))
-
-    @staticmethod
-    def client(mail: str | None, token: str | None) -> httpx.Client:
-        auth = {"Authorization": basic(mail, token) if mail else f"Bearer {token}"} if token else {}
-        return net.client(timeout=30, headers={"Accept": "application/json", **auth})
-
-    def get(self, url: str, http: httpx.Client | None = None, **params) -> dict:
-        r = (http or self.http).get(url, params=params or None)
-        if r.status_code >= 300:  # a redirect here leads to a sign-in page
-            raise RuntimeError(f"{url.split('?')[0]} returned {r.status_code}: {r.text[:200]}")
-        return r.json()
+        self.wiki, self.tracker = (Site(x, url, secrets.get(f"{x}_email"), secrets.get(f"{x}_token")) for x, url in (("confluence", cfg.confluence_url), ("jira", cfg.jira_url)))
 
     def check_confluence(self) -> str:
-        base = self.cfg.confluence_url.rstrip("/")
+        c = self.wiki
         if not self.cfg.confluence_spaces:
             raise RuntimeError("no spaces are listed, so nothing would be read")
         for key in self.cfg.confluence_spaces:
-            if httpx.URL(base).host.endswith(".atlassian.net"):
-                if not self.get(f"{base}/api/v2/spaces", keys=key)["results"]:
-                    raise RuntimeError(f"space {key} was not found, or this login cannot see it")
-            else:
-                self.get(f"{base}/rest/api/space/{quote(key, safe='')}")
+            if not (c.get("/api/v2/spaces", keys=key)["results"] if c.cloud else c.get(f"/rest/api/space/{quote(key, safe='')}", missing_ok=True)):
+                raise RuntimeError(f"Signed in, but space {key} was not found, or this login cannot see it.")
         return f"Connected. Can read {', '.join(self.cfg.confluence_spaces)}."
 
     def check_jira(self) -> str:
-        base = self.cfg.jira_url.rstrip("/")
-        who = self.get(f"{base}/rest/api/2/myself", self.jira_http).get("displayName", "this account")
+        j = self.tracker
+        who = j.get("/rest/api/2/myself").get("displayName", "this account")
         if not self.cfg.jira_jql:
             return f"Connected as {who}. Linked tickets are read. No query is set, so no issues go into the wiki."
-        path = "search/jql" if httpx.URL(base).host.endswith(".atlassian.net") else "search"
-        found = self.get(f"{base}/rest/api/2/{path}", self.jira_http, jql=self.cfg.jira_jql, fields="summary", maxResults=1)["issues"]
+        found = j.get(f"/rest/api/2/{'search/jql' if j.cloud else 'search'}", jql=self.cfg.jira_jql, fields="summary", maxResults=1)["issues"]
         return f"Connected as {who}. The query {'works' if found else 'is valid but finds no issues'}."
 
     def confluence(self) -> list[Doc]:
-        base, out = self.cfg.confluence_url.rstrip("/"), []
-        cloud = httpx.URL(base).host.endswith(".atlassian.net") if base else False
-        for key in self.cfg.confluence_spaces if base else ():
-            if cloud:
-                spaces = self.get(f"{base}/api/v2/spaces", keys=key)["results"]
+        c, out = self.wiki, []
+        for key in self.cfg.confluence_spaces if c.url else ():
+            if c.cloud:
+                spaces = c.get("/api/v2/spaces", keys=key)["results"]
                 if not spaces:
                     raise RuntimeError(f"Confluence space {key} was not found")
-                url, params = f"{base}/api/v2/spaces/{spaces[0]['id']}/pages", {"body-format": "storage", "limit": 100}
+                path, params = f"/api/v2/spaces/{spaces[0]['id']}/pages", {"body-format": "storage", "limit": 100}
             else:
-                url, params = f"{base}/rest/api/content", {"spaceKey": key, "expand": "body.storage", "limit": 50}
-            while url and len(out) < self.cfg.max_documents:
-                d = self.get(url, **params)
+                path, params = "/rest/api/content", {"spaceKey": key, "expand": "body.storage", "limit": 50}
+            while path and len(out) < self.cfg.max_documents:
+                d = c.get(path, **params)
                 for p in d["results"]:
                     text = html_text(p.get("body", {}).get("storage", {}).get("value", ""))
                     if text:
-                        out.append(Doc("confluence", str(p["id"]), p["title"], text, base + p.get("_links", {}).get("webui", "")))
-                nxt = d.get("_links", {}).get("next")
-                url, params = str(httpx.URL(base).join(nxt)) if nxt else "", {}
+                        out.append(Doc("confluence", str(p["id"]), p["title"], text, c.url + p.get("_links", {}).get("webui", "")))
+                # The next page's path starts at the site: Cloud counts /wiki in, Data Center leaves its context path out.
+                nxt = httpx.URL(d.get("_links", {}).get("next") or "").raw_path.decode()
+                path, params = nxt.removeprefix("/wiki") if c.cloud else nxt, {}
+                path = "" if path == "/" else path
         return out[: self.cfg.max_documents]
 
     def _issue(self, i: dict) -> Doc:
         f = i["fields"]
         return Doc("jira", i["key"], f"{i['key']} {f.get('summary') or ''}", f"Status: {(f.get('status') or {}).get('name', '')}\n\n{f.get('description') or ''}",
-                   f"{self.cfg.jira_url.rstrip('/')}/browse/{i['key']}")
+                   f"{self.tracker.url}/browse/{i['key']}")
 
     def jira(self) -> list[Doc]:
-        base, out = self.cfg.jira_url.rstrip("/"), []
-        if not base or not self.cfg.jira_jql:
+        j, out = self.tracker, []
+        if not j.url or not self.cfg.jira_jql:
             return out
         ask = {"jql": self.cfg.jira_jql, "fields": "summary,description,status", "maxResults": 100}
-        if httpx.URL(base).host.endswith(".atlassian.net"):
+        if j.cloud:
             token = None
             while len(out) < self.cfg.max_documents:
-                d = self.get(f"{base}/rest/api/2/search/jql", self.jira_http, **ask, **({"nextPageToken": token} if token else {}))
+                d = j.get("/rest/api/2/search/jql", **ask, **({"nextPageToken": token} if token else {}))
                 out += [self._issue(i) for i in d["issues"]]
                 token = d.get("nextPageToken")
                 if not token:
                     break
         else:
             while len(out) < self.cfg.max_documents:
-                d = self.get(f"{base}/rest/api/2/search", self.jira_http, **ask, startAt=len(out))
+                d = j.get("/rest/api/2/search", **ask, startAt=len(out))
                 out += [self._issue(i) for i in d["issues"]]
                 if not d["issues"] or len(out) >= d.get("total", 0):
                     break
@@ -156,5 +233,5 @@ class Atlassian:
     def ticket(self, key: str) -> Doc | None:
         if not self.cfg.jira_url or not TICKET.fullmatch(key):
             return None
-        r = self.jira_http.get(f"{self.cfg.jira_url.rstrip('/')}/rest/api/2/issue/{key}", params={"fields": "summary,description,status"})
-        return self._issue(r.json()) if r.status_code == 200 else None
+        got = self.tracker.get(f"/rest/api/2/issue/{key}", missing_ok=True, fields="summary,description,status")
+        return self._issue(got) if got else None

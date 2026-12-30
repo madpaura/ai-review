@@ -163,9 +163,9 @@ class Sandbox(Strict):
 
 
 class Knowledge(Strict):
-    confluence_url: str = Field("", description="e.g. https://example.atlassian.net/wiki")
+    confluence_url: str = Field("", description="e.g. https://confluence.example.com or https://example.atlassian.net/wiki")
     confluence_spaces: list[str] = Field(default_factory=list, description="Space keys, one per line.")
-    jira_url: str = Field("", description="e.g. https://example.atlassian.net")
+    jira_url: str = Field("", description="e.g. https://jira.example.com or https://example.atlassian.net")
     jira_jql: str = Field("", description="Issues to add to the wiki, e.g. project = FW AND labels = design")
     max_documents: int = Field(300, ge=1, le=5000)
     update: Literal["off", "weekly", "monthly"] = Field("weekly", description="How often the wiki reads Confluence and Jira again and takes in what changed. Starts after the first build, which you start on the Wiki page.")
@@ -229,8 +229,8 @@ SECRET_NAMES = {
     "app_id": "GitHub App id (instead of a token)",
     "app_private_key": "GitHub App private key (PEM)",
     "webhook_secret": "Webhook secret",
-    "confluence_email": "Confluence account email",
+    "confluence_email": "Confluence email or user name",
     "confluence_token": "Confluence API token",
-    "jira_email": "Jira account email",
+    "jira_email": "Jira email or user name",
     "jira_token": "Jira API token",
 }
