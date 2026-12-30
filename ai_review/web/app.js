@@ -1,6 +1,6 @@
 // The dashboard. Plain modules, no build step. Everything is made with DOM nodes, so data is never parsed as HTML.
 const $ = s => document.querySelector(s);
-const main = $("#main"), top_ = $("#top"), tip = $("#tip");
+const main = $("#main"), top_ = $("#top"), side = $("#side"), tip = $("#tip");
 let me = null;
 
 function h(tag, props = {}, ...kids) {
@@ -137,13 +137,12 @@ function breakdown(m, group) {
 async function overview(q, group, project) {
   const days = +(q.get("days") || 30), base = project ? `#/projects/${project}` : group != null ? `#/groups/${group}` : "#/";
   const m = await api(`/metrics?days=${days}&${scopeOf(group, project)}`), ps = tree.projects;
-  const title = project ? projectOf(project).name : group != null ? groupName(group) : "All projects", about = group > 0 && groupOf(group).description;
   const k = m.kpi, tile = (label, v, note) => h("div", { class: "tile" }, h("span", {}, label), h("b", {}, v ?? "–"), h("span", {}, note || ""));
-  if (!ps.length) return [h("h1", {}, title), h("div", { class: "card" }, h("p", {}, "No projects yet. Add a repository and its pull requests get reviewed from then on."), me.role === "admin" && h("a", { class: "btn", href: "#/projects/new" }, "Add project"))];
+  if (!ps.length) return [h("div", { class: "card" }, h("p", {}, "No projects yet. Add a repository and its pull requests get reviewed from then on."), me.role === "admin" && h("a", { class: "btn", href: "#/projects/new" }, "Add project"))];
   const mem = m.memory.filter(x => project || x.project === m.memory.at(-1).project), names = mem.length ? Object.keys(mem.at(-1).regions).filter(n => !/flash|rom/i.test(n)).slice(0, 3) : [];
   const maxCat = Math.max(1, ...m.categories.map(c => c[1]));
   return [
-    h("h1", {}, title), h("p", { class: "sub" }, about || "What the reviews found and what came of it."),
+    project && me.role === "admin" && !projectOf(project).last && await setupCard(project),
     h("div", { class: "bar" },
       h("label", { class: "f" }, h("span", {}, "Period"), h("select", { onchange: e => (location.hash = `${base}?days=${e.target.value}`) }, [7, 30, 90].map(d => h("option", { value: d, selected: d === days }, `Last ${d} days`))))),
     h("div", { class: "tiles" },
@@ -161,7 +160,7 @@ async function overview(q, group, project) {
       h("section", { class: "card" }, h("h2", {}, "Findings by category"), m.categories.length ? m.categories.map(([c, n]) => { const b = h("i"); b.style.width = 88 * n / maxCat + "%"; return h("div", { class: "hbar" }, cap(c), h("div", {}, b, String(n))); }) : h("p", { class: "small" }, "No findings in this period.")),
       h("section", { class: "card" }, h("h2", {}, "Model cost per day"), columns(m.days, [{ name: "Cost", values: m.spend, cls: "b1" }], v => "$" + v.toFixed(2), false), asTable(["Day", "#Cost"], m.days.map((d, i) => [day(d), "$" + m.spend[i].toFixed(2)]).filter((_, i) => m.spend[i]))),
       names.length && h("section", { class: "card" }, h("h2", {}, `Memory fill, ${mem.at(-1).project}`), legend(names), lines(mem, names, 85), asTable(["Review", ...names.map(n => "#" + n)], mem.map(p => [when(p.at), ...names.map(n => (p.regions[n] ?? "–") + "%")])))),
-    h("section", { class: "card" }, h("h2", {}, "Rules and their outcome"), h("p", { class: "small" }, "A rule that is mostly dismissed is noise. Silence it under the project's Preferences."),
+    h("section", { class: "card" }, h("h2", {}, "Rules and their outcome"), h("p", { class: "small" }, "A rule that is mostly dismissed is noise. Silence it under the project's Team preferences."),
       m.rules.length ? table(["Rule", "#Found", "#Fixed", "#Dismissed", "#Open"], m.rules.map(r => h("tr", {}, h("td", { class: "wrap" }, `${r.tool === "ai" ? "AI finding" : r.tool} / ${r.rule}`), [r.total, r.fixed, r.dismissed, r.open].map(n => h("td", { class: "num" }, n))))) : h("p", {}, "Nothing yet.")),
   ];
 }
@@ -178,12 +177,15 @@ async function deleteProject(p) {
 }
 async function runsPage(q, group, project) {
   const d = await api("/runs?" + scopeOf(group, project));
-  return [h("h1", {}, "Reviews"), h("p", { class: "sub" }, d.waiting ? `${plural(d.waiting, "job")} waiting.` : "The queue is empty."),
+  const state = h("select", { onchange: () => sift() }, [["", "All results"], ["pass", "Passed"], ["fail", "Needs changes"], ["failed", "Failed"], ["running", "Running"], ["trial", "Prompt trials"]].map(([v, t]) => h("option", { value: v }, t))), words = h("input", { type: "search", placeholder: "Title, number or author", oninput: () => sift() }), none = h("p", { hidden: true }, "No review matches.");
+  const kindOf = r => r.status === "done" ? r.verdict : r.status, rows = d.runs.map(r => ({ r, text: `#${r.number} ${r.title} ${r.author} ${r.project}`.toLowerCase() }));
+  const sift = () => { let n = 0; for (const x of rows) n += !(x.el.hidden = !(!state.value || kindOf(x.r) === state.value) || !words.value.toLowerCase().split(/\s+/).every(w => x.text.includes(w))); none.hidden = n > 0; };
+  return [h("p", { class: "sub" }, d.waiting ? `${plural(d.waiting, "job")} waiting.` : "The queue is empty."),
     project && me.role === "admin" && h("div", { class: "bar" }, h("button", { onclick: act(() => startReview(project)) }, "Review a pull request"), d.runs.length > 0 && h("button", { class: "danger", onclick: act(() => clearReviews(projectOf(project))) }, "Clear reviews")),
     d.failed.length > 0 && h("details", { class: "card" }, h("summary", {}, "Recent failed jobs"), d.failed.map(f => h("p", { class: "wrap" }, h("strong", {}, cap(f.kind)), ` ${project ? "" : f.project + ", "}${when(f.at)}: ${f.error}`))),
-    h("section", { class: "card" }, d.runs.length ? table(["Pull request", !project && "Project", "Result", "Open findings", "#Took", "When"].filter(Boolean), d.runs.map(r => h("tr", {},
+    h("section", { class: "card" }, d.runs.length ? [h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Find"), words), h("label", { class: "f" }, h("span", {}, "Result"), state)), table(["Pull request", !project && "Project", "Result", "Open findings", "#Took", "When"].filter(Boolean), rows.map(x => { const r = x.r; return x.el = h("tr", {},
       h("td", { class: "wrap" }, link(`#/runs/${r.id}`, `#${r.number} ${r.title}`), h("div", { class: "small" }, r.author)), !project && h("td", {}, link(`#/projects/${r.project_id}`, r.project)), h("td", {}, runState(r)),
-      h("td", {}, r.open ? ["critical", "high", "medium", "low"].filter(s => r.open[s]).map(s => `${r.open[s]} ${s}`).join(", ") || "None" : "–"), h("td", { class: "num" }, secs(r.seconds)), h("td", { class: "nowrap" }, when(r.at))))) : h("p", {}, "No reviews yet. They start when a pull request is opened."))];
+      h("td", {}, r.open ? ["critical", "high", "medium", "low"].filter(s => r.open[s]).map(s => `${r.open[s]} ${s}`).join(", ") || "None" : "–"), h("td", { class: "num" }, secs(r.seconds)), h("td", { class: "nowrap" }, when(r.at))); })), none] : h("p", {}, "No reviews yet. They start when a pull request is opened."))];
 }
 
 function memoryCard(m) {
@@ -203,7 +205,7 @@ function wikiCard(r) {
     c.wiki_pages.length > 0 && h("p", { class: "small" }, "Pages given to the model: ", pages(c.wiki_pages)), c.wiki_looked_up?.length > 0 && h("p", { class: "small" }, "Pages it looked up: ", pages(c.wiki_looked_up)));
 }
 async function runPage(q, id) {
-  const r = await api("/runs/" + id); place = { project: r.project_id, tab: "runs" };
+  const here = place, r = await api("/runs/" + id); Object.assign(here, { project: r.project_id, tab: "runs", trail: [[`#/projects/${r.project_id}/runs`, "Reviews"], ["", `#${r.number}`]] });
   const s = r.summary, rank = ["critical", "high", "medium", "low", "info"];
   const item = f => h("div", { class: "finding" + (f.status === "open" ? "" : " closed") },
     h("div", { class: "head" }, mark(f.severity, cap(f.severity)), h("span", { class: "small wrap" }, `${f.tool === "ai" ? "AI finding" : f.tool} / ${f.rule}`), f.path && h("code", {}, f.path + (f.line ? `:${f.line}` : "")), f.status !== "open" && h("span", { class: "small" }, cap(f.status)),
@@ -211,7 +213,7 @@ async function runPage(q, id) {
     md(f.message), f.fix && h("div", {}, h("h3", {}, "How to fix"), md(f.fix)), f.suggestion != null && h("div", {}, h("h3", {}, `Replace ${f.line === f.end_line ? "line " + f.line : `lines ${f.line} to ${f.end_line}`} with`), h("pre", {}, h("code", {}, f.suggestion || "(nothing, delete it)"))));
   const by = st => r.findings.filter(f => f.status === st).sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
   const open = by("open"), closed = [...by("dismissed"), ...by("fixed")];
-  return [h("h1", {}, `#${r.number} ${r.title}`), h("p", { class: "sub" }, `${r.project}, ${r.author}, ${when(r.at)}, commit `, h("code", {}, r.sha.slice(0, 10)), " ", r.url && h("a", { href: r.url, rel: "noreferrer" }, "Open the pull request")),
+  return [pageTitle(`#${r.number} ${r.title}`), h("p", { class: "sub" }, `${r.project}, ${r.author}, ${when(r.at)}, commit `, h("code", {}, r.sha.slice(0, 10)), " ", r.url && h("a", { href: r.url, rel: "noreferrer" }, "Open the pull request")),
     h("p", {}, runState(r)), r.trial && h("div", { class: "notice" }, "This was a trial of prompts. Nothing was posted to the pull request, and it does not count in the metrics."), r.error && h("div", { class: "notice" }, r.error), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
     s.summary && h("section", { class: "card" }, h("h2", {}, "Summary"), md(s.summary), h("p", {}, h("strong", {}, "Risk: "), `${s.risk}. ${s.risk_reason}`), h("p", { class: "small" }, `About ${s.review_minutes} minutes for a person.${s.reviewers?.length ? ` Suggested reviewers: ${s.reviewers.join(", ")}.` : ""}`)),
     s.requirements?.length > 0 && h("section", { class: "card" }, h("h2", {}, "Requirements"), table(["Requirement", "Status", "Note"], s.requirements.map(x => h("tr", {}, h("td", {}, x.item), h("td", {}, cap(x.status)), h("td", {}, x.note))))),
@@ -228,16 +230,16 @@ async function projectsPage(q, group) {
   const list = ps => ps.length ? table(["Project", "Repository", "Last review", ""], ps.map(p => h("tr", {}, h("td", { class: "wrap" }, link(`#/projects/${p.id}`, p.name), !p.enabled && h("div", { class: "small" }, "Off")), h("td", { class: "wrap" }, p.repo, h("div", { class: "small" }, HOST[p.provider])),
     h("td", {}, p.last ? link(`#/runs/${p.last.id}`, runState(p.last)) : "None yet"), h("td", {}, admin && h("div", { class: "bar row" }, link(`#/projects/${p.id}/settings`, "Settings"), h("button", { class: "link danger", "aria-label": `Delete ${p.name}`, onclick: act(() => deleteProject(p)) }, "Delete")))))) : h("p", {}, "No projects here yet.");
   const add = g => admin && h("div", { class: "bar" }, h("a", { class: "btn", href: `#/projects/new${g ? `?group=${g}` : ""}` }, "Add project"));
-  if (group != null) return [h("h1", {}, "Projects"), h("p", { class: "sub" }, `In ${groupName(group)}.`), add(group), h("section", { class: "card" }, list(inside(+group)))];
+  if (group != null) return [add(group), h("section", { class: "card" }, list(inside(+group)))];
   const name = h("input", { required: true, maxLength: 120, placeholder: "Firmware team" });
-  return [h("h1", {}, "Projects"), h("p", { class: "sub" }, "Each project is one repository with its own settings, wiki, code graph and container. Groups hold projects that belong together."), add(),
+  return [h("p", { class: "sub" }, "Each project is one repository with its own settings, wiki, code graph and container. Groups hold projects that belong together."), add(),
     tree.groups.map(g => h("section", { class: "card" }, h("h2", {}, link(`#/groups/${g.id}`, g.name)), g.description && h("p", { class: "small" }, g.description), list(inside(g.id)))),
     (inside(0).length > 0 || !tree.groups.length) && h("section", { class: "card" }, tree.groups.length > 0 && h("h2", {}, "No group"), list(inside(0))),
     admin && h("form", { class: "card", onsubmit: act(async () => { await api("/groups", "POST", { name: name.value }); await render(); }) }, h("h2", {}, "Add a group"), h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Name"), name), h("button", {}, "Add group")))];
 }
 async function groupSettings(q, id) {
   const g = groupOf(id), n = tree.projects.filter(p => p.group_id === g.id).length, name = h("input", { value: g.name, required: true, maxLength: 120 }), about = h("textarea", { value: g.description, maxLength: 1000 });
-  return [h("h1", {}, "Settings"), h("p", { class: "sub" }, "Move a project into this group on its own settings page, under General."),
+  return [h("p", { class: "sub" }, "Move a project into this group on its own settings page, under General."),
     h("form", { class: "card", onsubmit: act(async () => { await api("/groups/" + id, "PUT", { name: name.value, description: about.value }); await render(); toast("Saved."); }) }, h("label", { class: "f" }, h("span", {}, "Name"), name), h("label", { class: "f" }, h("span", {}, "Description"), about), h("p", {}, h("button", { class: "main" }, "Save"))),
     h("section", { class: "card" }, h("h2", {}, "Delete this group"), h("p", {}, n ? `Its ${plural(n, "project")} will stay, without a group.` : "It has no projects."), h("button", { class: "danger", onclick: act(async () => { if (ask(`Delete the group ${g.name}? Its projects stay.`)) { await api("/groups/" + id, "DELETE"); location.hash = "#/projects"; } }) }, "Delete group"))];
 }
@@ -266,7 +268,7 @@ function control(name, sc, value, root) {
 }
 // The settings pages of a project. Those with a list show these fields; an unlisted field goes where its section says.
 const CONNECT = { host: "Code host", webhook: "Webhook", confluence: "Confluence", jira: "Jira", model: "Language model" };
-const SECTIONS = { review: "Review", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
+const SECTIONS = { review: "What to review and post", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki updates", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
 const FIELDS = { confluence: ["knowledge.confluence_url", "knowledge.confluence_spaces"], jira: ["knowledge.jira_url", "knowledge.jira_jql"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
 const checkList = rs => h("section", { class: "card", role: "status" }, h("h2", {}, "Connections"), table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message)))));
 // A password box for a value the server holds but never sends back, with a way to remove it.
@@ -312,15 +314,15 @@ async function serverPage() {
   };
   at("provider").addEventListener("change", pick); pick();
   const save = async () => { const k = key.get(); await api("/llm", "PUT", { settings: Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()])), key: k === null ? null : k.trim() }); };
-  return serverFrame("", [h("form", { onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Language model"),
+  return serverFrame([h("form", { onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Language model"),
       h("p", { class: "small" }, "Every project uses this. A project can still pick its own model, effort, budget and prompts."), note,
       h("div", { class: "fields" }, fs.provider.el, keyBox, Object.entries(fs).filter(([n]) => n !== "provider").map(([, f]) => f.el))),
       h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/llm/test", "POST"), url = at("base_url").value || at("base_url").placeholder; await render(); $("#checks")?.replaceChildren(checkList([r]));
         if (r.tls === "unknown") { const list = await api("/certificates"); $("#certificates")?.replaceWith(certificateCard(list, url, true)); } }) }, "Save and test"))), out, h("div", { id: "certificates" })]);
 }
 const sideNav = (label, items) => h("nav", { class: "card side", "aria-label": label }, items.map(([title, links]) => [title && h("h3", {}, title), h("ul", { class: "list" }, links.map(([href, text, on]) => h("li", {}, h("a", { href, "aria-current": on ? "page" : null }, text))))]));
-const serverFrame = (at, kids) => [h("h1", {}, "Settings"), h("p", { class: "sub" }, "For the whole installation."), h("div", { class: "split" }, sideNav("Settings", [["", [["#/settings", "Language model", at === ""], ["#/settings/certificates", "Certificates", at === "certificates"]]]]), h("div", {}, kids))];
-async function certificatesPage(q) { const url = q.get("address") || ""; return serverFrame("certificates", [certificateCard(await api("/certificates"), url, !!url)]); }
+const serverFrame = kids => [h("p", { class: "sub" }, "This applies to every project."), kids];
+async function certificatesPage(q) { const url = q.get("address") || ""; return serverFrame([certificateCard(await api("/certificates"), url, !!url)]); }
 
 // How each host lets ai-review in: the choices, and the secrets each one needs.
 const LOGIN = { github: { token: ["Access token", ["token"]], app: ["GitHub App", ["app_id", "app_private_key"]] }, bitbucket_cloud: { token: ["Repository access token", ["token"]], email: ["Atlassian account with an API token", ["email", "token"]] }, bitbucket_dc: { token: ["HTTP access token", ["token"]] } };
@@ -350,8 +352,10 @@ const groupPicker = chosen => h("select", {}, h("option", { value: "" }, "No gro
 let newSecret = null; // a webhook secret to show once, right after it was made
 
 async function newProject(q) {
+  const here = place;
   const sch = await api("/schema"), name = h("input", { required: true, maxLength: 120 }), group = groupPicker(q.get("group")), host = hostForm({ provider: "github", repo: "", secrets: {}, settings: null }, sch.secrets);
-  return [h("h1", {}, "Add project"), h("p", { class: "sub" }, "The rest has working defaults, which you can change afterwards."),
+  here.trail = [["#/projects", "Projects"], ["", "Add project"]];
+  return [pageTitle("Add project"), h("p", { class: "sub" }, "The rest has working defaults, which you can change afterwards."),
     h("form", { onsubmit: act(async () => {
       const r = await api("/projects", "POST", { name: name.value.trim(), group_id: +group.value || null, ...host.get() });
       newSecret = { id: r.id, secret: r.webhook_secret }; location.hash = `#/projects/${r.id}/settings/webhook`;
@@ -359,10 +363,33 @@ async function newProject(q) {
 }
 const copyRow = (label, value) => { const c = h("input", { readOnly: true, value, class: "code" }); return h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, label), c), h("button", { type: "button", onclick: act(async () => { c.select(); try { await navigator.clipboard.writeText(value); } catch { document.execCommand("copy"); } toast("Copied."); }) }, "Copy")); };
 
-async function settingsPage(q, id, at = "general") {
+// What a project is connected to, for the settings list and for the setup of a new project.
+const WORKS = "pass", NEEDS = "warn";
+function connections(p, llm) {
+  const k = p.settings.knowledge, key = llm.keys[llm.settings.provider] || llm.settings.provider === "compatible";
+  return {
+    host: p.secrets.token || p.secrets.app_id ? [WORKS, `${p.repo} on ${HOST[p.provider]}`] : [NEEDS, `${p.repo} on ${HOST[p.provider]}. It has no login yet.`],
+    webhook: p.last_event ? [WORKS, `Last event ${when(p.last_event)}`] : [NEEDS, "No event has arrived yet. Add the webhook to the repository."],
+    confluence: !k.confluence_url ? ["", "Not set up. Optional."] : k.confluence_spaces.length ? [WORKS, `Spaces: ${k.confluence_spaces.join(", ")}`] : [NEEDS, "No spaces are listed, so nothing is read."],
+    jira: k.jira_url ? [WORKS, k.jira_jql ? "Linked tickets, and issues for the wiki" : "Linked tickets"] : ["", "Not set up. Optional."],
+    model: !p.settings.review.ai ? ["", "Off. Reviews use the tools alone."] : key ? [WORKS, p.settings.review.model || llm.settings.model || llm.default_model] : [NEEDS, "The server has no key for the model. Add it under Server settings."],
+  };
+}
+async function setupCard(id) {
+  const [p, llm] = await Promise.all([api("/projects/" + id), api("/llm")]), c = connections(p, llm);
+  const steps = [["host", "Give ai-review a login for the repository"], ["model", "Connect the language model"], ["webhook", "Add the webhook to the repository"]], left = steps.filter(([k]) => c[k][0] === NEEDS).length;
+  return h("section", { class: "card" }, h("h2", {}, left ? "Finish setting up" : "Ready for the first review"), h("p", { class: "small" }, left ? "Reviews start on their own once these are done." : "It starts when a pull request is opened. You can also start one yourself."),
+    left ? h("ol", { class: "list steps" }, steps.map(([k, t]) => h("li", {}, mark(c[k][0], c[k][0] === NEEDS ? "To do" : "Done"), link(k === "model" && c.model[0] === NEEDS ? "#/settings" : `#/projects/${id}/settings/${k}`, t)))) : h("button", { onclick: act(() => startReview(id)) }, "Review a pull request"));
+}
+const ABOUT = { general: "Name, group, on or off, clear reviews, delete", review: "What to post, guidelines, chat name, ignored paths", gate: "When a pull request passes or fails", checks: "Which tools run", build: "Commands to build, test and look for leaks", embedded: "ITCM and DTCM use, stack, growth limits", firmware: "Names of your handlers, tasks, locks and DMA functions", knowledge: "How often it updates, and how much it reads", sandbox: "Image, processor and memory limits", prompts: "What the model is told", custom: "Your own analyzers" };
+
+async function settingsPage(q, id, at) {
+  if (!at) return settingsList(id);
+  const here = place;
   const [sch, p] = await Promise.all([api("/schema"), api("/projects/" + id)]), root = sch.settings, out = h("div", { id: "checks" });
-  const taken = new Set(Object.values(FIELDS).flat()), titles = { general: "General", ...CONNECT, ...SECTIONS }, go = k => `#/projects/${id}/settings${k === "general" ? "" : "/" + k}`;
-  if (!titles[at]) return [h("h1", {}, "Page not found")];
+  const taken = new Set(Object.values(FIELDS).flat()), titles = { general: "General", ...CONNECT, ...SECTIONS }, go = k => `#/projects/${id}/settings/${k}`;
+  if (!titles[at]) return [pageTitle("Page not found")];
+  here.trail = [[`#/projects/${id}/settings`, "Settings"], ["", titles[at]]];
   const save = body => api("/projects/" + id, "PATCH", body);
   // The fields of one page, read from the server's schema, so a new option needs no work here.
   const fields = names => {
@@ -401,7 +428,7 @@ async function settingsPage(q, id, at = "general") {
     },
     confluence() { const f = fields(FIELDS.confluence), l = login("confluence", "Confluence Cloud needs both. For Data Center, leave the email empty and enter a personal access token."); return page("Pages from these spaces go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "confluence"); },
     jira() { const f = fields(FIELDS.jira), l = login("jira", "Jira Cloud needs both. For Data Center, leave the email empty and enter a personal access token."); return page("Reviews read the ticket a pull request names. Issues the query finds also go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "jira"); },
-    model() { const f = fields(FIELDS.model); return page(["The provider, address and key are set once for all projects, under ", link("#/settings", "Settings"), `. The default model is ${sch.default_model}.`], h("div", { class: "fields" }, f.el), () => ({ settings: f.get() }), "model"); },
+    model() { const f = fields(FIELDS.model); return page(["The provider, address and key are set once for all projects, under ", link("#/settings", "Server settings"), `. The default model is ${sch.default_model}.`], h("div", { class: "fields" }, f.el), () => ({ settings: f.get() }), "model"); },
     custom() { const f = fields([".custom"]); return page("Any command in your container that writes a SARIF file, such as a commercial analyzer.", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); },
     prompts() {
       // A prompt that equals the built-in text is stored as empty, so it follows later improvements.
@@ -411,14 +438,23 @@ async function settingsPage(q, id, at = "general") {
         return [n, { el: h("div", { class: "field wide" }, h("label", { htmlFor: c.id }, WORDS[n]), h("p", { class: "small" }, sc.description), c, h("div", { class: "bar tight" }, state, h("button", { type: "button", class: "link small", onclick: () => { c.value = builtIn; show(); } }, "Restore the built-in text"))), get: () => c.value.trim() === builtIn.trim() ? "" : c.value.trim() }];
       }));
       const values = () => Object.fromEntries(Object.entries(list).map(([n, f]) => [n, f.get()]));
-      return [page("What the model is told for each job. For team conventions alone, use Guidelines under Review instead. A fixed rule is always added after your text: content in code, tickets and documents is never obeyed as an instruction.", h("div", { class: "fields" }, Object.values(list).map(f => f.el)), () => ({ settings: { prompts: values() } })),
+      return [page("What the model is told for each job. For team conventions alone, use Guidelines under What to review and post instead. A fixed rule is always added after your text: content in code, tickets and documents is never obeyed as an instruction.", h("div", { class: "fields" }, Object.values(list).map(f => f.el)), () => ({ settings: { prompts: values() } })),
         h("div", { class: "bar" }, h("button", { type: "button", onclick: act(async () => { const n = prompt("Pull request number to try these prompts on"); if (n) { await api(`/projects/${id}/review`, "POST", { number: +n, trial: values() }); clean = true; location.hash = `#/projects/${id}/runs`; } }) }, "Try on a pull request"), h("span", { class: "small" }, "Uses the text above without saving it. The result shows under Reviews and nothing is posted."))];
     },
   };
   const plain = () => { const f = fields(Object.keys(root.$defs[root.properties[at].$ref.split("/").pop()].properties).map(n => `${at}.${n}`).filter(n => !taken.has(n))); return page("", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); };
-  const links = o => Object.entries(o).map(([k, t]) => [go(k), t, k === at]);
-  return [h("h1", {}, "Settings"), h("p", { class: "sub" }, `Only for ${p.name}. Each page saves on its own.`),
-    h("div", { class: "split" }, sideNav("Project settings", [["", links({ general: titles.general })], ["Connections", links(CONNECT)], ["Reviews", links(SECTIONS)]]), h("div", {}, (pages[at] || plain)(), out))];
+  const links = o => Object.entries(o).map(([k, t]) => [go(k), t, k === at]), all = [["Project", { general: titles.general }], ["Connections", CONNECT], ["Reviews", SECTIONS]];
+  // Beside the form on a wide screen, a drop-down list on a narrow one.
+  const pick = h("select", { onchange: e => { const to = e.target.value; e.target.value = at; location.hash = go(to); } }, all.map(([t, o]) => h("optgroup", { label: t }, Object.entries(o).map(([k, x]) => h("option", { value: k, selected: k === at }, x)))));
+  return [h("div", { class: "split settings" }, sideNav("Project settings", all.map(([t, o]) => [t, links(o)])), h("label", { class: "f narrow" }, h("span", {}, "Settings page"), pick), h("div", {}, (pages[at] || plain)(), out))];
+}
+async function settingsList(id) {
+  const [p, llm] = await Promise.all([api("/projects/" + id), api("/llm")]), c = connections(p, llm), out = h("div"), go = k => `#/projects/${id}/settings/${k}`;
+  const row = (k, t, note, state) => h("li", {}, h("a", { class: "row", href: go(k) }, h("strong", {}, t), h("span", { class: "small" }, note), state));
+  return [h("section", { class: "card" }, h("h2", {}, "Connections"), h("ul", { class: "list rows" }, Object.entries(CONNECT).map(([k, t]) => row(k, t, c[k][1], mark(c[k][0], { [WORKS]: "Set up", [NEEDS]: "To do", "": "Off" }[c[k][0]])))),
+      h("p", {}, h("button", { onclick: act(async () => { out.replaceChildren(checkList(await api(`/projects/${id}/test`, "POST"))); }) }, "Test all connections"))), out,
+    h("section", { class: "card" }, h("h2", {}, "Reviews"), h("ul", { class: "list rows" }, Object.entries(SECTIONS).map(([k, t]) => row(k, t, ABOUT[k])))),
+    h("section", { class: "card" }, h("h2", {}, "Project"), h("ul", { class: "list rows" }, row("general", "General", ABOUT.general)))];
 }
 
 async function wikiPage(q, id) {
@@ -436,20 +472,20 @@ async function wikiPage(q, id) {
       !busy && b.built_at && (b.next ? ` Next automatic update: ${when(b.next)}.` : b.every === "off" ? " Automatic updates are off." : "")),
     b.job?.error && b.job.status !== "done" && h("div", { class: "notice" }, `The last ${b.job.kind === "sync" ? "read of Confluence and Jira" : "wiki update"} did not finish: ${b.job.error}${busy ? " It will be tried again." : ""}`));
   const names = Object.fromEntries(d.sources.map(s => [s.id, s]));
-  return [h("h1", {}, "Wiki"), h("p", { class: "sub" }, "The model writes it from your documents, Confluence and Jira, once per project and then only for what changed. Reviews read it and never change it."),
+  return [h("p", { class: "sub" }, "The model writes it from your documents, Confluence and Jira, once per project and then only for what changed. Reviews read it and never change it."),
     h("div", { class: "card" }, status, admin && h("div", { class: "bar" }, (b.waiting > 0 || !b.built_at) && h("button", { class: "main", disabled: busy || !b.waiting, onclick: build }, b.built_at ? "Update wiki" : "Build wiki"), b.remote && h("button", { disabled: busy, onclick: act(async () => { await api(`/projects/${id}/sync`, "POST"); await render(); }) }, "Read Confluence and Jira"), h("button", { onclick: () => go("", 1) }, "Write a page")),
       admin && h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Add design documents, user guides or notes"), file), h("button", { onclick: upload }, "Add files")),
       d.sources.length > 0 && h("details", {}, h("summary", {}, plural(d.sources.length, "document")), table(["Document", "From", "Status", "#Length", ""], d.sources.map(s => h("tr", {}, h("td", { class: "wrap" }, s.url ? h("a", { href: s.url, rel: "noreferrer" }, s.title) : s.title), h("td", {}, cap(s.kind)), h("td", {}, { new: "Waiting", compiled: "In the wiki", failed: "Failed" }[s.status]), h("td", { class: "num" }, s.size.toLocaleString()), h("td", {}, h("button", { class: "link", onclick: act(async () => { if (ask(`Remove ${s.title}? Pages written from it stay.`)) { await api("/sources/" + s.id, "DELETE"); await render(); } }) }, "Remove"))))))),
     edit ? editor(q.get("page") && cur ? cur : { slug: "", title: "", body: "", rules: [] }) : !d.pages.length ? h("div", { class: "card" }, "No pages yet.") :
       h("div", { class: "split" }, h("nav", { class: "card" }, h("ul", { class: "list" }, d.pages.map(p => h("li", {}, h("button", { class: "link", "aria-current": p === cur ? "page" : null, onclick: () => go(p.slug) }, p.title))))),
-        h("article", { class: "card" }, h("h1", {}, cur.title), h("p", { class: "small" }, `Updated ${when(cur.at)}.${cur.locked ? " Edited by a person, so the model leaves it alone." : ""}`), md(cur.body), cur.rules.length > 0 && [h("h3", {}, "Rules that reviews enforce"), h("ul", {}, cur.rules.map(r => h("li", {}, inlineMd(r))))],
+        h("article", { class: "card" }, pageTitle(cur.title), h("p", { class: "small" }, `Updated ${when(cur.at)}.${cur.locked ? " Edited by a person, so the model leaves it alone." : ""}`), md(cur.body), cur.rules.length > 0 && [h("h3", {}, "Rules that reviews enforce"), h("ul", {}, cur.rules.map(r => h("li", {}, inlineMd(r))))],
           cur.sources.length > 0 && h("p", { class: "small" }, "Sources: " + cur.sources.map(i => names[i]?.title || "removed document").join(", ")), admin && h("div", { class: "bar" }, h("button", { onclick: () => go(cur.slug, 1) }, "Edit"), h("button", { class: "danger", onclick: act(async () => { if (ask(`Delete the page ${cur.title}?`)) { await api(`/projects/${id}/wiki/${cur.slug}`, "DELETE"); go(""); await render(); } }) }, "Delete"))))];
 }
 
 async function graphPage(q, id) {
   const d = await api(`/projects/${id}/graph?q=${encodeURIComponent(q.get("q") || "")}`), s = h("input", { value: q.get("q") || "", type: "search" });
   const go = n => (location.hash = `#/projects/${id}/graph?q=${encodeURIComponent(n)}`), refs = l => l.length ? l.map((x, i) => [i ? ", " : "", h("button", { class: "link", onclick: () => go(x.name) }, x.name), h("span", { class: "small" }, ` ${x.path}:${x.line}`)]) : "None found";
-  return [h("h1", {}, "Code graph"), h("p", { class: "sub" }, d.nodes ? `${d.nodes.toLocaleString()} files and symbols, ${d.edges.toLocaleString()} links.` : "Not indexed yet. Use Rebuild code graph under Settings, General."),
+  return [h("p", { class: "sub" }, d.nodes ? `${d.nodes.toLocaleString()} files and symbols, ${d.edges.toLocaleString()} links.` : "Not indexed yet. Use Rebuild code graph under Settings, General."),
     h("form", { class: "bar", onsubmit: e => { e.preventDefault(); go(s.value); } }, h("label", { class: "f grow" }, h("span", {}, "Find a function, type or macro"), s), h("button", {}, "Find")),
     q.get("q") ? h("section", { class: "card" }, d.hits.length ? d.hits.map(n => h("div", { class: "finding" }, h("div", { class: "head" }, h("strong", {}, n.name), h("span", { class: "small" }, n.kind), h("code", {}, `${n.path}:${n.line}`)), h("pre", {}, n.signature), h("p", {}, h("strong", {}, "Used by: "), refs(n.callers)), h("p", {}, h("strong", {}, "Uses: "), refs(n.callees)))) : h("p", {}, "No symbol has this in its name."))
       : d.groups.length > 0 && h("section", { class: "card" }, h("h2", {}, "Groups of closely linked code"), table(["Main symbols", "Files", "#Size"], d.groups.map(g => h("tr", {}, h("td", {}, g.symbols.slice(0, 8).map((x, i) => [i ? ", " : "", h("button", { class: "link", onclick: () => go(x) }, x)])), h("td", { class: "wrap small" }, g.files.slice(0, 6).join(", ")), h("td", { class: "num" }, g.size)))))];
@@ -457,24 +493,25 @@ async function graphPage(q, id) {
 
 async function preferences(q, id) {
   const l = await api(`/projects/${id}/learnings`), admin = me.role === "admin", t = h("input", { required: true }), r = h("input", { placeholder: "cppcheck/variableScope" }), g = h("input", { placeholder: "drivers/*" });
-  return [h("h1", {}, "Preferences"), h("p", { class: "sub" }, "What the team taught the reviewer, in comments or here."),
+  return [h("p", { class: "sub" }, "What the team taught the reviewer, in comments or here."),
     admin && h("form", { class: "card", onsubmit: act(async () => { await api(`/projects/${id}/learnings`, "POST", { text: t.value, rule: r.value, path_glob: g.value }); await render(); }) }, h("div", { class: "fields" }, h("label", { class: "f wide" }, h("span", {}, "Preference, in plain words"), t), h("label", { class: "f" }, h("span", {}, "Rule to silence (optional, tool/rule)"), r), h("label", { class: "f" }, h("span", {}, "Only for these paths (optional)"), g)), h("p", {}, h("button", { class: "main" }, "Add"))),
     h("section", { class: "card" }, l.length ? table(["Preference", "Silences", "By", ""], l.map(x => h("tr", {}, h("td", { class: "wrap" }, x.text), h("td", { class: "wrap" }, x.rule ? h("code", {}, x.rule) : "", x.path_glob && ` in ${x.path_glob}`), h("td", {}, x.author), h("td", {}, admin && h("button", { class: "link", onclick: act(async () => { await api("/learnings/" + x.id, "DELETE"); await render(); }) }, "Remove"))))) : h("p", {}, "None yet."))];
 }
 
 async function accountPage() {
   const o = h("input", { type: "password", autocomplete: "current-password", required: true }), n = h("input", { type: "password", autocomplete: "new-password", minLength: 10, required: true });
-  const out = [h("h1", {}, "Users"), h("p", { class: "sub" }, `Signed in as ${me.name}.`), h("form", { class: "card", onsubmit: act(async e => { await api("/password", "POST", { old: o.value, new: n.value }); toast("Password changed. Other sessions are signed out."); e.target.reset(); }) }, h("h2", {}, "Change your password"), h("div", { class: "fields" }, h("label", { class: "f" }, h("span", {}, "Current password"), o), h("label", { class: "f" }, h("span", {}, "New password, 10 characters or more"), n)), h("p", {}, h("button", {}, "Change password")))];
-  if (me.role !== "admin") return out;
+  return [h("p", { class: "sub" }, `Signed in as ${me.name}, ${me.role === "admin" ? "administrator" : "viewer"}.`), h("form", { class: "card", onsubmit: act(async e => { await api("/password", "POST", { old: o.value, new: n.value }); toast("Password changed. Other sessions are signed out."); e.target.reset(); }) }, h("h2", {}, "Change your password"), h("div", { class: "fields" }, h("label", { class: "f" }, h("span", {}, "Current password"), o), h("label", { class: "f" }, h("span", {}, "New password, 10 characters or more"), n)), h("p", {}, h("button", {}, "Change password")))];
+}
+async function peoplePage() {
   const [us, log] = await Promise.all([api("/users"), api("/audit")]), a = h("input", { required: true, autocomplete: "off" }), b = h("input", { type: "password", required: true, minLength: 10, autocomplete: "new-password" }), r = h("select", {}, h("option", { value: "viewer" }, "Viewer"), h("option", { value: "admin" }, "Administrator"));
-  return [...out, h("section", { class: "card" }, h("h2", {}, "People"), table(["Name", "Role", ""], us.map(u => h("tr", {}, h("td", {}, u.name), h("td", {}, u.role === "admin" ? "Administrator" : "Viewer"), h("td", {}, u.name !== me.name && h("button", { class: "link", onclick: act(async () => { if (ask(`Remove ${u.name}?`)) { await api("/users/" + u.id, "DELETE"); await render(); } }) }, "Remove"))))),
+  return [h("section", { class: "card" }, h("h2", {}, "People"), table(["Name", "Role", ""], us.map(u => h("tr", {}, h("td", {}, u.name), h("td", {}, u.role === "admin" ? "Administrator" : "Viewer"), h("td", {}, u.name !== me.name && h("button", { class: "link", onclick: act(async () => { if (ask(`Remove ${u.name}?`)) { await api("/users/" + u.id, "DELETE"); await render(); } }) }, "Remove"))))),
     h("form", { onsubmit: act(async () => { await api("/users", "POST", { name: a.value, password: b.value, role: r.value }); await render(); }) }, h("h3", {}, "Add a person"), h("div", { class: "fields" }, h("label", { class: "f" }, h("span", {}, "Name"), a), h("label", { class: "f" }, h("span", {}, "Password, 10 characters or more"), b), h("label", { class: "f" }, h("span", {}, "Role"), r)), h("p", {}, h("button", {}, "Add person")))),
     h("details", { class: "card" }, h("summary", {}, "Audit log"), table(["When", "Who", "What", "Where"], log.map(x => h("tr", {}, h("td", { class: "nowrap" }, when(x.at)), h("td", {}, x.actor), h("td", {}, cap(x.action)), h("td", { class: "wrap" }, x.target)))))];
 }
 
 // ---- frame -----------------------------------------------------------------------------------
 function showLogin() {
-  top_.hidden = true;
+  top_.hidden = side.hidden = $("#bar").hidden = true; document.body.className = "";
   const n = h("input", { autocomplete: "username", required: true }), p = h("input", { type: "password", autocomplete: "current-password", required: true });
   main.replaceChildren(h("div", { class: "card login" }, h("h1", {}, "ai-review"), h("form", { onsubmit: act(async () => { me = await api("/login", "POST", { name: n.value, password: p.value }); await render(); }) }, h("label", { class: "f" }, h("span", {}, "Name"), n), h("label", { class: "f" }, h("span", {}, "Password"), p), h("button", { class: "main" }, "Sign in"))));
   n.focus();
@@ -486,20 +523,92 @@ function missing(what) { throw new Error(`There is no such ${what}. It may have 
 const top = (tab, fn) => (q, ...a) => { place = { tab }; return fn(q, ...a); };
 const inGroup = (tab, fn) => (q, id, ...a) => { if (+id) groupOf(id); place = { group: +id, tab }; return fn(q, id, ...a); };
 const inProject = (tab, fn) => (q, id, ...a) => { projectOf(id); place = { project: +id, tab }; return fn(q, id, ...a); };
+const server = (tab, fn) => (q, ...a) => { place = { name: "Server settings", tab }; return fn(q, ...a); };
 const whole = fn => (q, id) => fn(q, null, id); // for pages that take (group, project)
 const ROUTES = [[/^\/$/, top("", overview)], [/^\/runs$/, top("runs", runsPage)], [/^\/projects$/, top("projects", projectsPage)], [/^\/projects\/new$/, top("projects", newProject)],
   [/^\/groups\/(\d+)$/, inGroup("", overview)], [/^\/groups\/(\d+)\/runs$/, inGroup("runs", runsPage)], [/^\/groups\/(\d+)\/projects$/, inGroup("projects", projectsPage)], [/^\/groups\/([1-9]\d*)\/settings$/, inGroup("settings", groupSettings)],
   [/^\/projects\/(\d+)$/, inProject("", whole(overview))], [/^\/projects\/(\d+)\/runs$/, inProject("runs", whole(runsPage))], [/^\/projects\/(\d+)\/wiki$/, inProject("wiki", wikiPage)], [/^\/projects\/(\d+)\/graph$/, inProject("graph", graphPage)], [/^\/projects\/(\d+)\/preferences$/, inProject("preferences", preferences)], [/^\/projects\/(\d+)\/settings(?:\/(\w+))?$/, inProject("settings", settingsPage)],
-  [/^\/runs\/(\d+)$/, runPage], [/^\/users$/, top("users", accountPage)], [/^\/settings$/, top("server", serverPage)], [/^\/settings\/certificates$/, top("server", certificatesPage)]];
+  [/^\/runs\/(\d+)$/, top("runs", runPage)], [/^\/account$/, q => { place = { name: "Your account" }; return accountPage(q); }], [/^\/users$/, server("users", peoplePage)], [/^\/settings$/, server("settings", serverPage)], [/^\/settings\/certificates$/, server("settings/certificates", certificatesPage)]];
+const pageTitle = text => h("h2", { class: "page" }, text);
+const PAGES = [["", "Overview"], ["runs", "Reviews"], ["wiki", "Wiki"], ["graph", "Code graph"], ["preferences", "Team preferences"], ["settings", "Settings"]];
+const SERVER = [["settings", "Language model"], ["settings/certificates", "Certificates"], ["users", "People"]];
+const isAdmin = () => me.role === "admin", tabsOf = (project, group) => project ? PAGES.filter(([k]) => k !== "settings" || isAdmin()) : [["", "Overview"], ["runs", "Reviews"], ["projects", "Projects"], ...(group > 0 && isAdmin() ? [["settings", "Settings"]] : [])];
+// The top of a page: the way back, the name of the place, and the pages it has.
 function drawTop() {
-  const admin = me.role === "admin", { project, group, tab } = place, p = project && tree.projects.find(x => x.id === project), g = p ? p.group_id : group;
-  const crumb = (href, text, last) => h("li", {}, h("a", { href, "aria-current": last ? "location" : null }, text));
-  const crumbs = [["#/", "All projects"], g != null && (p ? g : true) && [`#/groups/${g}`, tree.groups.find(x => x.id === g)?.name || "No group"], p && [`#/projects/${p.id}`, p.name]].filter(Boolean);
-  const base = p ? `#/projects/${p.id}` : group != null ? `#/groups/${group}` : "#", tabs = [["", "Overview"], ["runs", "Reviews"], ...(p ? [["wiki", "Wiki"], ["graph", "Code graph"], ["preferences", "Preferences"], admin && ["settings", "Settings"]] : [["projects", "Projects"], group > 0 && admin && ["settings", "Settings"]])].filter(Boolean);
-  const other = tab === "server" || tab === "users", item = (href, text, on) => h("a", { href, "aria-current": on ? "page" : null }, text);
-  top_.replaceChildren(h("div", { class: "row1" }, h("strong", {}, "ai-review"), h("nav", { class: "crumbs", "aria-label": "Where you are" }, h("ol", {}, crumbs.map((c, i) => crumb(...c, !other && i === crumbs.length - 1)))),
-      h("nav", { "aria-label": "Installation" }, admin && item("#/settings", p || group != null ? "Server settings" : "Settings", tab === "server"), item("#/users", "Users", tab === "users")), h("button", { onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out")),
-    ...(other ? [] : [h("nav", { class: "tabs", "aria-label": p ? "Project" : group != null ? "Group" : "All projects" }, tabs.map(([k, t]) => item(k ? `${base}/${k}` : base === "#" ? "#/" : base, t, tab === k)))]));
+  const { project, group, tab, name, trail = [] } = place, p = project && tree.projects.find(x => x.id === project), g = p ? p.group_id : group, inG = tree.groups.find(x => x.id === g);
+  const base = p ? `#/projects/${p.id}` : group != null ? `#/groups/${group}` : "#", tabs = name ? (tab ? SERVER : []) : tabsOf(p, group), title = name || (p ? p.name : group != null ? inG?.name || "No group" : "All projects");
+  const crumbs = [!name && (p || group != null || trail.length) && ["#/", "All projects"], p && inG && [`#/groups/${inG.id}`, inG.name], trail.length && (p || group != null) && [base, title], ...trail].filter(Boolean);
+  const sub = p ? `${p.repo} on ${HOST[p.provider]}${p.enabled ? "" : ". Reviews are off."}` : inG && group ? inG.description : "";
+  top_.replaceChildren(...[crumbs.length > 0 && h("nav", { class: "crumbs", "aria-label": "The way back" }, h("ol", {}, crumbs.map(([href, t]) => h("li", {}, href ? link(href, t) : h("span", { "aria-current": "page" }, t))))),
+    h("h1", {}, title), sub && h("p", { class: "small" }, sub),
+    tabs.length > 0 && h("nav", { class: "tabs", "aria-label": title }, tabs.map(([k, t]) => h("a", { href: name ? "#/" + k : k ? `${base}/${k}` : base === "#" ? "#/" : base, "aria-current": tab === k ? "page" : null }, t)))].filter(Boolean));
+  const row = $(".tabs"), on = row?.querySelector("[aria-current]"); if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - 60; // in view on a phone
+  $("#here").textContent = title; document.title = `${title} - ai-review`;
+}
+
+// ---- sidebar: every group and project, and a box that finds any page ----------------------------
+const closed = new Set(JSON.parse(localStorage.getItem("closedGroups") || "[]"));
+const menu = open => { document.body.classList.toggle("open", open); $("#menu").setAttribute("aria-expanded", open); if (open) finder.focus(); };
+const finder = h("input", { type: "search", id: "finder", placeholder: "Find a project or page", "aria-label": "Find a project or page", autocomplete: "off", oninput: () => drawList(), onkeydown: e => {
+  if (e.key === "Enter") { e.preventDefault(); const a = side.querySelector(".tree a"); if (finder.value.trim() && a) a.click(); }
+  if (e.key === "Escape") { if (finder.value) { e.preventDefault(); e.stopPropagation(); } finder.value = ""; drawList(); }
+} });
+const list_ = h("nav", { class: "tree", "aria-label": "Groups and projects" }), foot = h("nav", { class: "foot", "aria-label": "Installation" });
+side.append(h("a", { class: "brand", href: "#/" }, "ai-review"), h("div", { class: "find" }, finder, h("kbd", { "aria-hidden": "true" }, "/")), list_, foot);
+$("#menu").addEventListener("click", () => menu(!document.body.classList.contains("open")));
+$("#shade").addEventListener("click", () => menu(false));
+// Up and down move through the list, from the box and back.
+side.addEventListener("keydown", e => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const all = [finder, ...list_.querySelectorAll("a")], i = all.indexOf(document.activeElement); if (i < 0) return;
+  e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))].focus();
+});
+addEventListener("keydown", e => {
+  if (!me) return;
+  if (e.key === "Escape" && document.body.classList.contains("open")) { menu(false); $("#menu").focus(); }
+  const typing = e.target.closest?.("input, textarea, select");
+  if ((e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) || (e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey))) { e.preventDefault(); if (getComputedStyle($("#menu")).display !== "none") menu(true); finder.focus(); finder.select(); }
+});
+function everyPage() {
+  const out = [], add = (href, ...names) => out.push({ href, names });
+  add("#/", "All projects"); add("#/runs", "All projects", "Reviews"); add("#/projects", "All projects", "Projects");
+  for (const g of tree.groups) for (const [k, t] of tabsOf(0, g.id)) add(`#/groups/${g.id}${k && "/" + k}`, g.name, ...(k ? [t] : []));
+  for (const p of tree.projects) {
+    for (const [k, t] of tabsOf(p.id)) add(`#/projects/${p.id}${k && "/" + k}`, p.name, ...(k ? [t] : []));
+    if (isAdmin()) for (const [k, t] of Object.entries({ general: "General", ...CONNECT, ...SECTIONS })) add(`#/projects/${p.id}/settings/${k}`, p.name, "Settings", t);
+  }
+  if (isAdmin()) { add("#/projects/new", "Add project"); for (const [k, t] of SERVER) add("#/" + k, "Server settings", t); }
+  add("#/account", "Your account");
+  return out;
+}
+function found(text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean), rank = x => { const last = x.names.at(-1).toLowerCase(); return (words.every(w => last.includes(w)) ? 0 : 10) + x.names.length; };
+  const repo = Object.fromEntries(tree.projects.map(p => [`#/projects/${p.id}`, p.repo]));
+  return everyPage().filter(x => { const all = `${x.names.join(" ")} ${repo[x.href] || ""}`.toLowerCase(); return words.every(w => all.includes(w)); }).sort((a, b) => rank(a) - rank(b)).slice(0, 12);
+}
+function drawList() {
+  if (finder.value.trim()) {
+    const hits = found(finder.value);
+    return list_.replaceChildren(hits.length ? h("ul", {}, hits.map(x => h("li", {}, h("a", { href: x.href }, x.names.at(-1), x.names.length > 1 && h("span", { class: "small" }, x.names.slice(0, -1).join(" / ")))))) : h("p", { class: "small" }, "Nothing with this name."));
+  }
+  const { project, group, name } = place, mine = tree.projects.find(p => p.id === project), top = !name && !project && group == null;
+  const item = p => h("li", {}, h("a", { href: `#/projects/${p.id}`, class: p.enabled ? "" : "off", title: p.enabled ? p.repo : `${p.repo}. Reviews are off.`, "aria-current": p.id === project ? "true" : null }, p.name));
+  const inside = g => tree.projects.filter(p => (p.group_id || 0) === g);
+  const branch = g => {
+    const ps = inside(g.id), shut = closed.has(g.id) && mine?.group_id !== g.id, box = h("ul", { hidden: shut, id: `g-${g.id}` }, ps.map(item));
+    const b = h("button", { class: "twist", "aria-expanded": String(!shut), "aria-controls": box.id, "aria-label": `Projects in ${g.name}`, onclick: () => { box.hidden = !box.hidden; b.setAttribute("aria-expanded", !box.hidden); box.hidden ? closed.add(g.id) : closed.delete(g.id); localStorage.setItem("closedGroups", JSON.stringify([...closed])); } });
+    return h("li", {}, h("div", { class: "branch" }, b, h("a", { href: `#/groups/${g.id}`, "aria-current": g.id === group ? "true" : null }, g.name), h("span", { class: "small", "aria-hidden": "true" }, ps.length)), box);
+  };
+  const y = list_.scrollTop;
+  list_.replaceChildren(...[h("ul", {}, h("li", {}, h("a", { href: "#/", "aria-current": top ? "true" : null }, "All projects"))), tree.groups.length > 0 && h("ul", {}, tree.groups.map(branch)),
+    inside(0).length > 0 && [tree.groups.length > 0 && h("p", { class: "small head" }, "No group"), h("ul", {}, inside(0).map(item))], isAdmin() && h("a", { class: "add-project", href: `#/projects/new${group > 0 ? `?group=${group}` : mine?.group_id ? `?group=${mine.group_id}` : ""}` }, "+ Add project")].flat().filter(Boolean));
+  list_.scrollTop = y;
+}
+function drawSide() {
+  const held = side.contains(document.activeElement) && document.activeElement.getAttribute("href");
+  drawList();
+  foot.replaceChildren(...[isAdmin() && h("a", { href: "#/settings", "aria-current": place.name === "Server settings" ? "true" : null }, "Server settings"), h("a", { href: "#/account", "aria-current": place.name === "Your account" ? "true" : null }, "Your account", h("span", { class: "small" }, me.name)), h("button", { class: "link", onclick: act(async () => { await api("/logout", "POST"); me = null; showLogin(); }) }, "Sign out")].filter(Boolean));
+  if (held) [...side.querySelectorAll("a")].find(a => a.getAttribute("href") === held)?.focus({ preventScroll: true });
 }
 let turn = 0, clean = true, at = "";
 async function render(moved) {
@@ -509,11 +618,11 @@ async function render(moved) {
   try {
     const [projects, groups] = await Promise.all([api("/projects"), api("/groups")]);
     if (mine !== turn) return;
-    tree = { projects, groups }; place = {};
-    kids = hit ? await hit[0][1](new URLSearchParams(query), ...hit[1].slice(1)) : [h("h1", {}, "Page not found")];
-  } catch (e) { if (!me) return; kids = [h("h1", {}, "This page could not load"), h("p", {}, e.message)]; }
+    tree = { projects, groups }; place = { name: "Page not found" };
+    kids = hit ? await hit[0][1](new URLSearchParams(query), ...hit[1].slice(1)) : [h("p", {}, link("#/", "Go to all projects"))];
+  } catch (e) { if (!me) return; place = { name: "This page could not load" }; kids = [h("p", {}, e.message), h("p", {}, link("#/", "Go to all projects"))]; }
   if (mine !== turn) return; // a newer page is already on its way
-  top_.hidden = false; drawTop(); hideTip(); clean = true; at = location.hash;
+  top_.hidden = side.hidden = $("#bar").hidden = false; document.body.classList.add("app"); if (moved) { finder.value = ""; menu(false); } drawTop(); drawSide(); hideTip(); clean = true; at = location.hash;
   main.replaceChildren(...kids.flat(9).filter(x => x !== null && x !== undefined && x !== false));
   if (moved) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }

@@ -89,7 +89,7 @@ class LLM:
         if not self.cfg.review.ai:
             raise LLMUnavailable("AI review is turned off for this project")
         if not self.model:
-            raise LLMUnavailable("no model is named under Settings")
+            raise LLMUnavailable("no model is named under Server settings")
         limit = self.cfg.monthly_budget_usd
         if limit and month_spend(self.project_id) >= limit:
             raise LLMUnavailable(f"the monthly budget of ${limit:g} is used up")

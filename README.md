@@ -22,7 +22,7 @@ The demo reviews a small Cortex-M7 firmware with planted defects. The containers
 2. `sudo mkdir -p /var/lib/ai-review`
 3. `docker compose build analyzer && docker compose up -d --build`
 4. Put a TLS proxy in front of port 8080, so that Git hosts can reach `https://your-address/hooks/...`.
-5. Sign in as `admin` and set the language model under **Settings**.
+5. Sign in as `admin` and set the language model under **Server settings**.
 6. Choose **Projects, Add project**, then add the webhook it shows you to the repository.
 
 To update, pull and run step 3 again. Existing projects, logins and reviews are kept.
@@ -32,6 +32,8 @@ To update, pull and run step 3 again. Existing projects, logins and reviews are 
 ![Projects](docs/projects.png)
 
 The dashboard has three levels: all projects, a group, and a project. Each has its own overview with statistics and its own list of reviews. A group holds projects that belong together, such as those of one team. Add one under **Projects**, and choose a project's group under its **Settings, General**. Deleting a group keeps its projects.
+
+The sidebar lists every group and project, and the tabs show the pages of the one you are in. Press `/` or Ctrl+K and type a few letters to jump to any project, page or setting, such as `flash jira`. A project's **Settings** starts with a list of its connections and which ones still need something.
 
 | To | Do |
 |---|---|
@@ -44,14 +46,14 @@ The dashboard has three levels: all projects, a group, and a project. Each has i
 
 | Where | What |
 |---|---|
-| **Settings** | Model provider, key, model and server address. A Claude key saved here takes the place of `ANTHROPIC_API_KEY` |
-| **Settings, Certificates** | Certificates of your own servers. See below |
+| **Server settings** | Model provider, key, model and server address. A Claude key saved here takes the place of `ANTHROPIC_API_KEY` |
+| **Server settings, Certificates** | Certificates of your own servers. See below |
 | Project, **Code host** | GitHub, Bitbucket Cloud or Bitbucket Data Center, the repository, the address of your own server, and the login for that host |
 | Project, **Webhook** | Address, secret, events, and when the last event arrived |
 | Project, **Confluence** | Address, spaces and login |
 | Project, **Jira** | Address, query and login, separate from Confluence |
 | Project, **Language model** | Model, effort and monthly budget, where they differ from the server's |
-| Project, **Review** | Guidelines, chat name, and what to post |
+| Project, **What to review and post** | Guidelines, chat name, and what to post |
 | Project, **Prompts** | The text the model gets for reviewing, double-checking, chat and wiki writing. **Try on a pull request** shows the result in the dashboard and posts nothing |
 
 **Save and test** on each connection's page tries that connection alone. Keys and tokens are stored encrypted with `AI_REVIEW_SECRET_KEY` and are never sent back to the browser. `.env` holds only what the server needs to start.
@@ -62,7 +64,7 @@ Public authorities and those installed in the container are trusted. For any oth
 
 | Message | What to do |
 |---|---|
-| From an authority that ai-review does not know | Add the authority's certificate under **Settings, Certificates**. It then counts for the model, Git, Confluence and Jira |
+| From an authority that ai-review does not know | Add the authority's certificate under **Server settings, Certificates**. It then counts for the model, Git, Confluence and Jira |
 | Made for another name | Use the name in the certificate as the address |
 | The server does not use encryption | Start the address with `http://` |
 | Out of date | Renew it on the server |
@@ -171,8 +173,8 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 - The worker controls Docker on its host, which equals root there. Run it on a machine of its own.
 - Code from forks is not built or run unless you allow it per project.
 - Pull request text cannot switch checks off: settings live in the dashboard only, the model can only write comments, and it cannot lower high, security or memory findings from the tools.
-- With AI review on, diffs, related code, tickets and wiki pages go to the model provider you chose. Claude Opus 5.6 needs 30-day data retention. Under zero data retention choose `claude-opus-5-5` under **Settings**, or turn AI review off to use the tools alone.
-- If the model declines a request, the API may answer with another Claude model . Turn that off under **Settings**.
+- With AI review on, diffs, related code, tickets and wiki pages go to the model provider you chose. Claude Opus 5.6 needs 30-day data retention. Under zero data retention choose `claude-opus-5-5` under **Server settings**, or turn AI review off to use the tools alone.
+- If the model declines a request, the API may answer with another Claude model . Turn that off under **Server settings**.
 
 ## Development
 
