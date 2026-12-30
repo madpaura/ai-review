@@ -6,3 +6,4 @@ examples
 analyzer
 **/__pycache__
 *.egg-info
+graph_blood/vendor

@@ -17,15 +17,6 @@ from ai_review.llm import LLMUnavailable
 from ai_review.providers import BitbucketCloud, BitbucketDC, GitHub
 from ai_review.schema import ProjectSettings
 
-
-@pytest.fixture
-def project():
-    with session() as s:
-        p = Project(slug=os.urandom(4).hex(), name="p", provider="github", repo="a/b", settings={}, secrets="")
-        s.add(p); s.flush()
-        return p.id
-
-
 # ---- security --------------------------------------------------------------------------------
 
 def test_signature():

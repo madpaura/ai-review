@@ -1,0 +1,32 @@
+/// The optional code graph builder of ai-review. It reads source text on standard input and answers on standard output.
+/// `caps` holds it to that: no files, no network, no environment.
+Package {
+    name: "graph"
+    toolchain: "0.0.27"
+    entry: "graph.main"
+    caps: [.Stdio]
+    test_caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["ts_*", "tree_sitter_*"]
+        common: Link {
+            c_sources: [
+                "vendor/core/src/lib.c"
+                "vendor/c/src/parser.c"
+                "vendor/cpp/src/parser.c"
+                "vendor/cpp/src/scanner.c"
+                "vendor/python/src/parser.c"
+                "vendor/python/src/scanner.c"
+                "vendor/javascript/src/parser.c"
+                "vendor/javascript/src/scanner.c"
+                "vendor/typescript/typescript/src/parser.c"
+                "vendor/typescript/typescript/src/scanner.c"
+                "vendor/typescript/tsx/src/parser.c"
+                "vendor/typescript/tsx/src/scanner.c"
+                "vendor/go/src/parser.c"
+                "vendor/java/src/parser.c"
+            ]
+            include_dirs: ["vendor/core/include", "vendor/core/src", "vendor/typescript/typescript/src"]
+            c_flags: ["-O2", "-D_POSIX_C_SOURCE=200112L", "-D_DEFAULT_SOURCE"]
+        }
+    }
+}

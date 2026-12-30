@@ -1,0 +1,93 @@
+/// The program. Each request and each answer is a length in four bytes, little endian, and that many bytes.
+///
+/// `P`, a language number and source text: answers JSON, {"imports": [...], "symbols": [[kind, name, line, end line, signature,
+/// start, end, refs], ...]}. `L` and the nodes as JSON: answers the edges, three numbers of four bytes each. It ends with its input.
+namespace graph
+
+priv struct Bad { what: str }
+
+priv fn fill(mut buf: std.bytes.Bytes, want: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    while buf.len() < want {
+        if std.sys.Stdio.read_in(mut buf)? == 0 { return false }
+    }
+    true
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
+}
+
+priv fn push_list(mut out: std.bytes.Bytes, xs: Vec<std.bytes.Bytes>) {
+    out.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str_bytes(mut out, xs[i])
+    }
+    out.push_byte(']')
+}
+
+pub fn show_parsed(p: Parsed, mut out: std.bytes.Bytes) {
+    out.push_str("{\"imports\":")
+    push_list(mut out, p.imports)
+    out.push_str(",\"symbols\":[")
+    for i in 0..p.symbols.len() {
+        let s = p.symbols[i]
+        out.push_str(if i > 0 { ",[" } else { "[" })
+        out.push_str(match s.kind { .Function => "\"function\",", .Type => "\"type\",", .Macro => "\"macro\"," })
+        std.json.push_str_bytes(mut out, s.name)
+        for n in [s.line.to_u64(), s.end_line.to_u64()] {
+            out.push_byte(',')
+            out.push_u64(n)
+        }
+        out.push_byte(',')
+        std.json.push_str_bytes(mut out, s.signature)
+        for n in [s.from, s.to] {
+            out.push_byte(',')
+            out.push_u64(n)
+        }
+        out.push_byte(',')
+        push_list(mut out, s.refs)
+        out.push_byte(']')
+    }
+    out.push_str("]}")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Sitter } {
+        try {
+            serve()?
+            0
+        } catch {
+            Bad { what } => {
+                std.sys.Stdio.eprintln(what)
+                2
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}
+
+priv fn serve() needs { Sitter, std.sys.Stdio } fails { Bad, std.sys.IoError } {
+    let grammars: Vec<Option<Grammar>> = []
+    for _ in 0..LANGUAGES { grammars.push(.None) }
+    let buf = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    while fill(mut buf, 4)? {
+        let end = 4 + u32_at(buf, 0)
+        if end < 6 || !fill(mut buf, end)? { fail Bad { what: "a request was cut short" } }
+        out.clear()
+        out.push_u32_le(0)
+        if buf.byte(4) == 'P' {
+            let l = buf.byte(5).to_u64()
+            if l >= LANGUAGES { fail Bad { what: "unknown language" } }
+            if grammars[l].is_none() { grammars[l] = .Some(Grammar.open(l)) }
+            if grammars[l] is .Some(g) { show_parsed(g.read(buf.view_range(6, end)), mut out) }
+        } else {
+            let ns = std.json.decode_bytes<Nodes>(buf.view_range(5, end)) catch { e => fail Bad { what: "the nodes cannot be read: $e" } }
+            out.push_bytes(link(ns))
+        }
+        out.put_u32_le(0, (out.len() - 4).to_u32())
+        std.sys.Stdio.write_out(out)?
+        buf.consume(end)
+    }
+}

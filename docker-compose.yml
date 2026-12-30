@@ -1,5 +1,7 @@
 x-app: &app
-  build: .
+  build:
+    context: .
+    args: { BLOOD_GRAPH: "${BLOOD_GRAPH:-off}" }  # on: also build the experimental code graph builder
   image: ai-review/app:latest
   restart: unless-stopped
   extra_hosts: ["host.docker.internal:host-gateway"]  # to reach a model server on this machine

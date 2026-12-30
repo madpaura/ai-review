@@ -17,14 +17,23 @@ from sqlalchemy import delete, insert, select
 
 from .. import jobs
 from ..db import Edge, Node, Project, session
-from ..gitops import FileDiff, git, read_file
+from ..gitops import Blobs, FileDiff, git, read_file
 from . import parse as P
 
 MAX_FILES = 20000
 
 
-def index(project_id: int, repo: Path, sha: str, quiet: bool = False) -> dict:
-    """Bring the graph up to `sha`. Only files that changed since the last index are parsed again."""
+def index(project_id: int, repo: Path, sha: str, quiet: bool = False, blood: bool = False) -> dict:
+    """Bring the graph up to `sha`. Only files that changed since the last index are parsed again.
+
+    `blood` lets the program written in Blood parse and link, which gives the same graph.
+    """
+    from .builder import Builder  # it needs `link` from here
+    with Builder(blood) as b:
+        return _index(project_id, repo, sha, quiet, b)
+
+
+def _index(project_id: int, repo: Path, sha: str, quiet: bool, builder) -> dict:
     with session() as s:
         old = s.get(Project, project_id).graph_sha
     listing = {}
@@ -44,13 +53,13 @@ def index(project_id: int, repo: Path, sha: str, quiet: bool = False) -> dict:
     rows = []
     if not quiet:
         jobs.note(f"{len(todo)} of {len(listing)} source files to read.")
-    for n, path in enumerate(sorted(todo)):
-        if not quiet and n % 25 == 0:
-            jobs.checkpoint()
-            jobs.progress(f"Reading {path}", n, len(todo))
-        src = git(["cat-file", "blob", listing[path]], repo)
-        rows += [dict(project_id=project_id, kind=n.kind, name=n.name[:300], path=path, line=n.line, end_line=n.end_line,
-                      signature=n.signature, body=n.body, refs=n.refs[:300]) for n in P.parse(path, src)]
+    with Blobs(repo) as blobs:
+        for n, path in enumerate(sorted(todo)):
+            if not quiet and n % 25 == 0:
+                jobs.checkpoint()
+                jobs.progress(f"Reading {path}", n, len(todo))
+            rows += [dict(project_id=project_id, kind=n.kind, name=n.name[:300], path=path, line=n.line, end_line=n.end_line,
+                          signature=n.signature, body=n.body, refs=n.refs[:300]) for n in builder.parse(path, blobs.read(listing[path]))]
     if not quiet:
         jobs.progress("Linking the symbols", len(todo), len(todo))
     with session() as s:
@@ -65,14 +74,14 @@ def index(project_id: int, repo: Path, sha: str, quiet: bool = False) -> dict:
             s.execute(insert(Node), chunk)
         s.flush()
         nodes = s.execute(select(Node.id, Node.kind, Node.name, Node.path, Node.refs).where(Node.project_id == project_id)).all()
-        edges = link(nodes)
+        edges = builder.link(nodes)
         for chunk in _chunks([dict(project_id=project_id, src=a, dst=b, kind=k) for a, b, k in edges], 2000):
             s.execute(insert(Edge), chunk)
         groups = communities([n.id for n in nodes], edges)
         for chunk in _chunks([dict(id=i, community=c) for i, c in groups.items()], 1000):
             s.bulk_update_mappings(Node, chunk)
         s.get(Project, project_id).graph_sha = sha
-    return {"files_parsed": len(todo), "nodes": len(nodes), "edges": len(edges), "communities": len(set(groups.values()))}
+    return {"files_parsed": len(todo), "nodes": len(nodes), "edges": len(edges), "communities": len(set(groups.values())), "builder": builder.name}
 
 
 def _chunks(items: list, n: int):

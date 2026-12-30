@@ -1,0 +1,196 @@
+/// Names to nodes. The same rules as `link` in ai_review/knowledge/graph.py: change both together.
+namespace graph
+
+/// The nodes in columns, as Python sends them. `path` is an index into `paths`, and `kind` is one letter a node: f for a file,
+/// t for a type, and anything else for what can be called.
+@derive(std.Json)
+pub struct Nodes { paths: Vec<str>, kind: str, name: Vec<str>, path: Vec<u32>, refs: Vec<Vec<str>> }
+
+/// An edge is three numbers: two positions in the list of nodes, and what links them.
+priv const DEFINES: u32 = 0
+priv const CALLS: u32 = 1
+priv const INCLUDES: u32 = 2
+priv const USES: u32 = 3
+
+priv const NONE: u32 = std.u32.MAX
+
+priv fn add(mut out: std.bytes.Bytes, a: u32, b: u32, kind: u32) {
+    out.push_u32_le(a)
+    out.push_u32_le(b)
+    out.push_u32_le(kind)
+}
+
+/// The last part of a path, as `PurePosixPath(p).name` has it.
+pub fn tail(p: str) -> str {
+    let s: [u8] = p
+    let end = s.len()
+    while end > 0 {
+        if s[end - 1] == '/' {
+            end -= 1
+        } else if s[end - 1] == '.' && (end == 1 || s[end - 2] == '/') {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    let from = end
+    while from > 0 && s[from - 1] != '/' { from -= 1 }
+    p[from..end].clone()
+}
+
+/// Without its suffix, as `PurePosixPath(p).with_suffix("")` has it.
+pub fn stem(p: str) -> str {
+    let s: [u8] = p
+    let from = s.len()
+    while from > 0 && s[from - 1] != '/' { from -= 1 }
+    let dot = s.len()
+    while dot > from && s[dot - 1] != '.' { dot -= 1 }
+    if dot <= from + 1 || dot == s.len() { return p.clone() }
+    p[0..dot - 1].clone()
+}
+
+priv fn without_dots(r: str) -> view str {
+    let s: [u8] = r
+    let from: u64 = 0
+    while from < s.len() && (s[from] == '.' || s[from] == '/') { from += 1 }
+    r[from..s.len()]
+}
+
+/// How many folders two paths share from the start.
+pub fn shared(a: str, b: str) -> u64 {
+    let x: [u8] = a
+    let y: [u8] = b
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < x.len() && i < y.len() && x[i] == y[i] {
+        if x[i] == '/' { n += 1 }
+        i += 1
+    }
+    let x_ends = i == x.len() || x[i] == '/'
+    let y_ends = i == y.len() || y[i] == '/'
+    if x_ends && y_ends { n + 1 } else { n }
+}
+
+/// A list for each key, filled in order.
+priv struct Lists { at: Map<str, u32>, lists: Vec<Vec<u32>> }
+
+priv fn Lists.add(mut l: Lists, key: str, x: u32) {
+    if l.at.index_of_str_opt(key) is .Some(i) {
+        l.lists[i].push(x)
+        return
+    }
+    l.at.insert(key.clone(), l.lists.len().to_u32())
+    l.lists.push([x])
+}
+
+/// The list's number, or `NONE`. Nothing is ever removed, so a key's place in the map is its list's.
+priv fn Lists.find(l: Lists, key: str) -> u32 {
+    if l.at.index_of_str_opt(key) is .Some(i) { i.to_u32() } else { NONE }
+}
+
+pub fn link(ns: Nodes) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let kinds: [u8] = ns.kind
+    let count = ns.name.len()
+    // The file node of each path, and the paths in the order of their file nodes.
+    let file: Vec<u32> = Vec.filled(ns.paths.len(), NONE)
+    let stems: Vec<str> = []
+    for p in ns.paths { stems.push(stem(p)) }
+    let stem_ids = Lists { at: Map.new(), lists: [] }
+    let stem_of: Vec<u32> = []
+    for i in 0..stems.len() {
+        stem_ids.add(stems[i], i.to_u32())
+        stem_of.push(stem_ids.find(stems[i]))
+    }
+    let by_tail = Lists { at: Map.new(), lists: [] }
+    for i in 0..count {
+        if kinds[i] == 'f' {
+            let p = ns.path[i].to_u64()
+            if file[p] == NONE {
+                let name = tail(ns.paths[p])
+                by_tail.add(name, p.to_u32())
+                by_tail.add(stem(name), p.to_u32())
+            }
+            file[p] = i.to_u32()
+        }
+    }
+    let defs = Lists { at: Map.new(), lists: [] }
+    let seen: Vec<Vec<u32>> = []
+    for _ in 0..ns.paths.len() { seen.push([]) }
+    for i in 0..count {
+        let p = ns.path[i].to_u64()
+        if kinds[i] != 'f' {
+            defs.add(ns.name[i], i.to_u32())
+            if file[p] != NONE { add(mut out, file[p], i.to_u32(), DEFINES) }
+            continue
+        }
+        for r in ns.refs[i] {
+            let l = by_tail.find(tail(r))
+            if l == NONE { continue }
+            let short = without_dots(r)
+            let best = NONE
+            let score: u64 = 0
+            for q in by_tail.lists[l.to_u64()] {
+                let at = q.to_u64()
+                if at == p || !(ns.paths[at].ends_with(r) || stems[at].ends_with(short)) { continue }
+                let s = shared(ns.paths[at], ns.paths[p])
+                if best == NONE || s > score {
+                    best = q
+                    score = s
+                }
+            }
+            if best != NONE {
+                seen[p].push(stem_of[best.to_u64()])
+                add(mut out, i.to_u32(), file[best.to_u64()], INCLUDES)
+            }
+        }
+    }
+    // Which files a path includes, as marks on their stems, so that a header brings its source file along.
+    let mark: Vec<u32> = Vec.filled(ns.paths.len(), NONE)
+    let marked = NONE
+    for i in 0..count {
+        if kinds[i] == 'f' { continue }
+        let p = ns.path[i]
+        if marked != p {
+            for s in seen[p.to_u64()] { mark[s.to_u64()] = p }
+            marked = p
+        }
+        for r in ns.refs[i] {
+            let l = defs.find(r)
+            if l == NONE { continue }
+            let hits = defs.lists[l.to_u64()].view_of()
+            let here: u64 = 0
+            for d in hits {
+                if ns.path[d.to_u64()] == p && d.to_u64() != i {
+                    join(ns, i, d, mut out)
+                    here += 1
+                    if here == 3 { break }
+                }
+            }
+            if here > 0 { continue }
+            for d in hits {
+                if d.to_u64() != i && mark[stem_of[ns.path[d.to_u64()].to_u64()].to_u64()] == p {
+                    join(ns, i, d, mut out)
+                    here += 1
+                    if here == 3 { break }
+                }
+            }
+            if here > 0 { continue }
+            let others: u64 = 0
+            for d in hits {
+                if d.to_u64() != i { others += 1 }
+                if others > 2 { break }
+            }
+            if others > 2 { continue }
+            for d in hits {
+                if d.to_u64() != i { join(ns, i, d, mut out) }
+            }
+        }
+    }
+    out
+}
+
+priv fn join(ns: Nodes, from: u64, to: u32, mut out: std.bytes.Bytes) {
+    let kinds: [u8] = ns.kind
+    add(mut out, from.to_u32(), to, if kinds[to.to_u64()] == 't' { USES } else { CALLS })
+}
