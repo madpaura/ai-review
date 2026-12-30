@@ -96,7 +96,7 @@ async def guard(request: Request, call_next):
     if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD") and request.headers.get("x-ai-review") != "1":
         return JSONResponse({"detail": "missing X-AI-Review header"}, 403)
     r = await call_next(request)
-    r.headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    r.headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "same-origin"
     return r
@@ -836,7 +836,7 @@ def runs(project: int | None = None, group: int | None = None, _: User = Depends
         waiting = s.scalar(mine(select(func.count(Job.id)).where(Job.status == "queued"), Job))
         failed = s.execute(mine(select(Job, Project.name).join(Project, Project.id == Job.project_id).where(Job.status == "failed"), Job).order_by(Job.id.desc()).limit(5)).all()
     return {"waiting": waiting, "failed": [{"kind": j.kind, "project": name, "error": j.error, "at": j.created_at} for j, name in failed],
-            "runs": [{"id": r.id, "project": name, "project_id": r.project_id, "number": pr.number, "title": pr.title, "author": pr.author, "status": r.status, "verdict": r.verdict,
+            "runs": [{"id": r.id, "project": name, "project_id": r.project_id, "number": pr.number, "title": pr.title, "author": pr.author, "pr_state": pr.state, "status": r.status, "verdict": r.verdict,
                       "at": r.created_at, "trial": bool(r.summary.get("trial")), "seconds": r.metrics.get("seconds"), "open": r.metrics.get("open")} for r, pr, name in rows]}
 
 
@@ -1204,11 +1204,12 @@ def health():
 
 @app.get("/{name}")
 def asset(name: str):
-    if name in ("app.js", "style.css"):
-        return FileResponse(WEB / name)
+    if name in ("app.js", "ui.js", "charts.js", "style.css", "inter.woff2", "inter-license.txt"):
+        # Asked for again each time (a 304 if nothing changed), so an update never mixes old and new files.
+        return FileResponse(WEB / name, headers={"Cache-Control": "no-cache"})
     raise HTTPException(404)
 
 
 @app.get("/")
 def home():
-    return FileResponse(WEB / "index.html")
+    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})

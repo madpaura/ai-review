@@ -77,6 +77,30 @@ def test_three_levels(c):
     assert reviews("group=0") == 6 and len(c.get("/api/projects").json()) == 3
 
 
+def test_numbers_of_the_period_before(c):
+    p = project(c, "A")
+    history(p["id"], "pass")
+    m = lambda: c.get(f"/api/metrics?project={p['id']}&days=7").json()  # noqa: E731
+    assert m()["before"] == {"reviews": 0, "pass_rate": None, "median_seconds": None, "median_hours_to_merge": None, "cost": 0}
+    assert sum(m()["reviews"]) == sum(m()["passed"]) == 2 and len(m()["reviews"]) == 7
+    assert {r["pr_state"] for r in c.get("/api/runs").json()["runs"]} == {"open", "merged"}
+    with session() as s:
+        for r in s.scalars(select(Run).where(Run.project_id == p["id"])):
+            r.created_at, r.finished_at = r.created_at - timedelta(days=8), r.finished_at - timedelta(days=8)
+        for u in s.scalars(select(Usage).where(Usage.project_id == p["id"])):
+            u.created_at -= timedelta(days=8)
+    assert m()["kpi"]["reviews"] == 0 and m()["before"] | {"median_hours_to_merge": None} == {"reviews": 2, "pass_rate": 100, "median_seconds": 300, "median_hours_to_merge": None, "cost": 1}
+
+
+def test_the_dashboard_brings_all_its_files(c):
+    page = c.get("/")
+    assert "font-src 'self'" in page.headers["content-security-policy"]
+    for name, kind in {"app.js": "javascript", "ui.js": "javascript", "charts.js": "javascript", "style.css": "css", "inter.woff2": "font"}.items():
+        r = c.get("/" + name)
+        assert r.status_code == 200 and kind in r.headers["content-type"] and r.headers["cache-control"] == "no-cache", name
+    assert c.get("/index.html").status_code == 404
+
+
 def test_clear_reviews(c):
     a, b = project(c, "A"), project(c, "B")
     history(a["id"]); history(b["id"])
