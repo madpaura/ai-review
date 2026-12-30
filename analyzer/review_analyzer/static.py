@@ -7,6 +7,7 @@ import shlex
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import style
 from .common import Ctx, Finding, format_findings, loads, run
 from .dma import dma_safety
 from .races import data_races
@@ -14,11 +15,6 @@ from .races import data_races
 C_EXT = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp")
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".css")
 RULES = Path(__file__).parent / "rules"
-
-
-def want_style(ctx: Ctx, *configs: str) -> bool:
-    mode = ctx.config.get("checks", {}).get("style", "auto")
-    return mode == "always" or (mode == "auto" and any((ctx.root / c).is_file() for c in configs))
 
 
 def apply_ruff_fix(lines: list[str], edits: list[dict]) -> tuple[int, int, str] | None:
@@ -49,7 +45,9 @@ def ruff(ctx: Ctx):
     files = ctx.files(".py")
     if not files:
         return "no Python changes"
-    r = run(["ruff", "check", "--output-format", "json", "--no-cache", "--extend-select", "B,C4,SIM,PERF",
+    look = style.resolve(ctx, "python")
+    team = style.ruff_args(look) if look.source == "team" else []  # its own ruff.toml says which rules it wants
+    r = run(["ruff", "check", "--output-format", "json", "--no-cache", *(team or ["--extend-select", "B,C4,SIM,PERF"]),
              "--", *files], ctx.root)
     for i in loads(r.out, []):
         path = ctx.rel(i["filename"])
@@ -69,20 +67,18 @@ def ruff(ctx: Ctx):
                 if done and all(ctx.touches(path, n) for n in range(done[0], done[1] + 1)):
                     f.line, f.end_line, f.suggestion = done
         ctx.add(f)
-    if want_style(ctx, "ruff.toml", ".ruff.toml") or _pyproject_ruff(ctx):
+    if look.formats:
+        args = shlex.join(style.ruff_args(look))
         for p in files:
-            r = run(f"ruff format --no-cache --stdin-filename {_q(p)} - < {_q(p)}", ctx.root, shell=True)
+            r = run(f"ruff format --no-cache {args} --stdin-filename {_q(p)} - < {_q(p)}", ctx.root, shell=True)
             if r.code == 0:
-                format_findings(ctx, p, r.out, "ruff-format")
+                format_findings(ctx, p, r.out, "ruff-format", look.weight)
+            elif look.source == "team" and "onfig" in r.err:
+                return "error: the team's formatter configuration does not work: " + r.err[-300:]
 
 
 def _q(s: str) -> str:
     return shlex.quote("./" + s)
-
-
-def _pyproject_ruff(ctx: Ctx) -> bool:
-    p = ctx.root / "pyproject.toml"
-    return ctx.config.get("checks", {}).get("style", "auto") == "auto" and p.is_file() and "[tool.ruff" in p.read_text("utf-8", "replace")
 
 
 def bandit(ctx: Ctx):
@@ -99,15 +95,21 @@ def biome(ctx: Ctx):
     files = ctx.files(*JS_EXT)
     if not files:
         return "no JavaScript or TypeScript changes"
-    fmt = want_style(ctx, "biome.json", "biome.jsonc")
-    r = run(["biome", "lint", "--reporter=sarif", "--max-diagnostics=500", "--no-errors-on-unmatched",
+    look = style.resolve(ctx, "javascript")
+    team = style.biome_args(look)[:1] if look.source == "team" else []
+    r = run(["biome", "lint", *team, "--reporter=sarif", "--max-diagnostics=500", "--no-errors-on-unmatched",
              *("./" + f for f in files)], ctx.root)
     sarif(ctx, loads(r.out, {}), "biome", "lint")
-    if fmt:
+    if look.formats:
+        args = shlex.join(style.biome_args(look))
         for p in files:
-            r = run(f"biome format --stdin-file-path={_q(p)} < {_q(p)}", ctx.root, shell=True)
+            if look.source == "learned" and p.endswith(".css"):
+                continue  # learned from scripts alone
+            r = run(f"biome format {args} --stdin-file-path={_q(p)} < {_q(p)}", ctx.root, shell=True)
             if r.code == 0:
-                format_findings(ctx, p, r.out, "biome-format")
+                format_findings(ctx, p, r.out, "biome-format", look.weight)
+            elif look.source == "team" and "onfig" in r.err:
+                return "error: the team's formatter configuration does not work: " + r.err[-300:]
 
 
 def shellcheck(ctx: Ctx):
@@ -203,13 +205,21 @@ def clang_tidy(ctx: Ctx):
 
 
 def clang_format(ctx: Ctx):
-    files = ctx.files(*C_EXT)
-    if not files or not want_style(ctx, ".clang-format", "_clang-format"):
-        return "no C or C++ changes, or no .clang-format in the repository"
-    for p in files:
-        r = run(["clang-format", "--style=file", "--fallback-style=LLVM", "./" + p], ctx.root)
-        if r.code == 0:
-            format_findings(ctx, p, r.out, "clang-format")
+    looks = {k: (style.resolve(ctx, k), files) for k, files in style.by_lang(ctx, "c", "cpp").items()}
+    if not looks:
+        return "no C or C++ changes"
+    if not any(look.formats for look, _ in looks.values()):
+        return "no .clang-format, and the existing code follows no layout that clang-format can keep"
+    for look, files in looks.values():
+        if not look.formats:
+            continue
+        args = style.clang_args(ctx, look, files[0])
+        for p in files:
+            r = run(["clang-format", *args, "./" + p], ctx.root)
+            if r.code == 0:
+                format_findings(ctx, p, r.out, "clang-format", look.weight)
+            elif look.source == "team":
+                return "error: the team's formatter configuration does not work: " + r.err[-300:]
 
 
 def semgrep(ctx: Ctx):
@@ -294,7 +304,7 @@ def sarif(ctx: Ctx, doc: dict, tool: str, category: str) -> int:
 
 CHECKS = {
     "lint": [ruff, biome, shellcheck, hadolint, yamllint],
-    "style": [clang_format],
+    "style": [clang_format, style.code_style],
     "static": [cppcheck, clang_tidy, complexity],
     "security": [bandit, semgrep, secrets],
     "races": [data_races],

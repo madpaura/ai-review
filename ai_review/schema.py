@@ -1,7 +1,9 @@
 """Per-project settings. The dashboard form is generated from this same model."""
 from __future__ import annotations
 
+import json
 import re
+import tomllib
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -64,7 +66,7 @@ class Features(Strict):
 
 class Checks(Strict):
     lint: bool = Field(True, description="ruff, biome, shellcheck, hadolint, yamllint")
-    style: Literal["auto", "always", "off"] = Field("auto", description="Formatting. Auto follows a formatter config found in the repository.")
+    style: Literal["auto", "always", "off"] = Field("auto", description="Auto follows your own style, then the repository's config files, then what the existing code does. Always also formats code that has no style of its own.")
     static: bool = Field(True, description="cppcheck, clang-tidy, complexity")
     security: bool = Field(True, description="semgrep, bandit, committed secrets")
     dependencies: bool = Field(True, description="Known vulnerabilities in changed lock files, looked up at osv.dev.")
@@ -74,6 +76,75 @@ class Checks(Strict):
     dma: bool = Field(True, description="C and C++: DMA buffers with missing cache maintenance, alignment or barriers, or on the stack.")
     misra: bool = Field(False, description="cppcheck's MISRA C addon (reports rule numbers).")
     max_complexity: int = Field(15, ge=1)
+
+
+NAME_PATTERN = re.compile(r"(snake_case|camelCase|PascalCase|UPPER_CASE|Module_PascalCase)|\w*\{(snake_case|camelCase|PascalCase|UPPER_CASE|Module_PascalCase)\}\w*|/.+/")
+Followed = Literal["indent", "line_length", "quotes", "functions", "types", "tags", "variables", "globals", "constants", "format"]
+
+
+def regex(v: str) -> str:
+    try:
+        re.compile(v)
+    except re.error as e:
+        raise ValueError(f"{v} is not a valid regular expression: {e}") from None
+    return v
+
+
+class LanguageStyle(Strict):
+    """What the team sets for one language. Empty follows the repository's config files, then the existing code."""
+    indent: Literal["", "tab", "2", "3", "4", "8"] = ""
+    line_length: int = Field(0, ge=0, le=500)
+    quotes: Literal["", "single", "double"] = ""
+    functions: str = Field("", max_length=300)
+    types: str = Field("", max_length=300)
+    tags: str = Field("", max_length=300)
+    variables: str = Field("", max_length=300)
+    globals: str = Field("", max_length=300)
+    constants: str = Field("", max_length=300)
+    config: str = Field("", max_length=50_000, description="A whole .clang-format, ruff.toml or biome.json.")
+    off: list[Followed] = Field(default_factory=list, description="What is not checked.")
+
+    @field_validator("functions", "types", "tags", "variables", "globals", "constants")
+    @classmethod
+    def pattern(cls, v: str) -> str:
+        v = v.strip()
+        if v and not NAME_PATTERN.fullmatch(v):
+            raise ValueError(f"{v} is not a naming style. Use a case such as snake_case, a case with something around it such as g_{{snake_case}}, or a regular expression between slashes")
+        return regex(v[1:-1]) and v if v.startswith("/") else v
+
+
+class StyleRule(Strict):
+    name: str = Field(min_length=1, max_length=80)
+    pattern: str = Field(min_length=1, max_length=1000)
+    message: str = Field("", max_length=1000)
+    paths: str = Field("", max_length=300)
+
+    @field_validator("pattern")
+    @classmethod
+    def valid(cls, v: str) -> str:
+        return regex(v)
+
+
+class Style(Strict):
+    from_code: bool = Field(True, description="Where neither you nor the repository sets a style, follow what most of the existing code does.")
+    c: LanguageStyle = Field(default_factory=LanguageStyle)
+    cpp: LanguageStyle = Field(default_factory=LanguageStyle)
+    python: LanguageStyle = Field(default_factory=LanguageStyle)
+    javascript: LanguageStyle = Field(default_factory=LanguageStyle)
+    rules: list[StyleRule] = Field(default_factory=list, max_length=200, description="Text that new lines must not contain, as regular expressions.")
+    words: str = Field("", max_length=20_000, description="Rules in plain words, one per line. The language model holds each change against them.")
+    lint_off: list[str] = Field(default_factory=list, description="Lint rules to leave out, one per line, as tool/rule. A * stands for anything, e.g. ruff/SIM*")
+    lint_keep: list[str] = Field(default_factory=list, description="Lint rules to keep although much of the existing code breaks them, one per line, as tool/rule.")
+
+    @field_validator("python", "javascript")
+    @classmethod
+    def config(cls, v: LanguageStyle, info) -> LanguageStyle:
+        if v.config.strip():
+            try:
+                tomllib.loads(v.config) if info.field_name == "python" else json.loads(v.config)
+            except ValueError as e:
+                raise ValueError(f"the {'ruff.toml' if info.field_name == 'python' else 'biome.json'} cannot be read: {e}") from None
+        return v
 
 
 class Build(Strict):
@@ -215,6 +286,7 @@ class ProjectSettings(Strict):
     features: Features = Field(default_factory=Features)
     gate: Gate = Field(default_factory=Gate)
     checks: Checks = Field(default_factory=Checks)
+    style: Style = Field(default_factory=Style)
     build: Build = Field(default_factory=Build)
     embedded: Embedded = Field(default_factory=Embedded)
     firmware: Firmware = Field(default_factory=Firmware)

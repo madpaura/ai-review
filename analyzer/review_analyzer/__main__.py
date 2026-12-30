@@ -1,4 +1,4 @@
-"""python -m review_analyzer static|dynamic
+"""python -m review_analyzer static|dynamic|learn
 
 /in/config.json  settings and changed lines (read-only)
 /src, /base      the two checkouts (read-only)
@@ -17,6 +17,11 @@ from .common import Ctx, dump
 def main() -> None:
     phase = sys.argv[1]
     config = json.loads(Path("/in/config.json").read_text())
+    if phase == "learn":  # what style does the existing code follow
+        from .style import learn
+        ctx = Ctx(Path("/src"), config, {})
+        Path("/out/result.json").write_text(json.dumps({"style": learn(ctx), **dump(ctx)}))
+        return
     if phase == "static":
         from .static import CHECKS
         ctx = Ctx(Path("/src"), config, config["changed"])

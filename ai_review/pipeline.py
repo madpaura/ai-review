@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from . import extras, gitops, jobs, learn, prompts, render, review, sandbox, scope
+from . import extras, gitops, jobs, learn, prompts, render, review, sandbox, scope, style
 from .config import settings
 from .db import FindingRow, Learning, Project, PullRequest, Run, WikiPage, now, session
 from .knowledge import graph as kg
@@ -155,6 +155,11 @@ class Reviewer:
         with session() as s:
             self.learnings = list(s.scalars(select(Learning).where(Learning.project_id == pid).order_by(Learning.id)))
 
+        self.template = style.template(pid)
+        if self.template is None and self.cfg.style.from_code and self.cfg.checks.style != "off":
+            self.template = style.learn(self.project, self.cfg, repo, self.base_sha)
+        self.loose = style.loose(self.cfg, self.template)
+
         jobs.note(f"{len(self.diffs)} changed files between {self.base_sha[:10]} and {head_sha[:10]}.")
 
         self.step(1, "Running the checks")
@@ -204,6 +209,7 @@ class Reviewer:
         c = self.cfg
         (self.work / "in" / "config.json").write_text(json.dumps({
             "changed": changed, "checks": c.checks.model_dump(), "build": c.build.model_dump(), "embedded": c.embedded.model_dump(), "firmware": c.firmware.model_dump(),
+            "style": c.style.model_dump(), "learned": self.template.data if self.template else {},
             "custom": [x.model_dump() for x in c.custom]}))
         phases = ["static"]
         if c.build.command or c.build.test_command or c.build.leak_commands or c.embedded.enabled or c.custom:
@@ -227,7 +233,7 @@ class Reviewer:
                 self.note_tool(t, FEEDS.get(name, {name}))
             out += [clip(f) for f in r["findings"] if isinstance(f, dict)]
             old = self.metrics.get("outside_change", 0)
-            self.metrics |= {k: v for k, v in r["metrics"].items() if k in ("max_complexity", "tests_passed", "leaks", "memory", "diff_coverage", "outside_change")}
+            self.metrics |= {k: v for k, v in r["metrics"].items() if k in ("max_complexity", "tests_passed", "leaks", "memory", "diff_coverage", "outside_change", "style")}
             self.metrics["outside_change"] = old + self.metrics.get("outside_change", 0)
         return out
 
@@ -243,6 +249,8 @@ class Reviewer:
             self.notes.append(f"{tool['name']} did not finish: {str(tool.get('detail', '')).strip().splitlines()[-1][:200] if tool.get('detail') else 'no details'}")
 
     def silenced(self, f: dict) -> bool:
+        if f["category"] in ("lint", "static", "style") and style.is_loose(self.loose, f):
+            return True
         return any(x.rule == f"{f['tool']}/{f['rule']}" and (not x.path_glob or fnmatch(f["path"], x.path_glob)) for x in self.learnings if x.rule)
 
     def fingerprint(self, f: dict) -> str:
@@ -291,6 +299,9 @@ class Reviewer:
             self.notes.append(f"No AI review in this run: {e}. The tool results below are complete.")
             self.metrics["ai"] = False
             return []
+        for f in kept:
+            if f.category == "style" and rank(f.severity) > rank("low"):
+                f.severity = "low"  # a matter of style never fails the gate
         self.metrics |= {"ai": True, "ai_proposed": len(got.findings), "ai_kept": len(kept)}
         if skipped:
             self.notes.append(f"Not reviewed by the model because the change is too large: {', '.join(skipped[:8])}{' and more' if len(skipped) > 8 else ''}")
@@ -363,7 +374,9 @@ class Reviewer:
                     done = gone or bool(self.ai_state and self.ai_state.get(r.id))
                 else:
                     done = r.tool in self.ran - self.unsure
-                if done:
+                if done and not gone and self.silenced({k: getattr(r, k) for k in ("tool", "rule", "category", "severity", "path")}):
+                    r.status, r.closed_at = "silenced", now()  # nobody fixed it; its rule no longer counts
+                elif done:
                     r.status, r.closed_at = "fixed", now()
                     fixed.append(r)
                 else:
@@ -462,9 +475,9 @@ def tidy(found: list[dict]) -> list[dict]:
     """Formatting: one finding per file says enough."""
     by: dict[str, list[dict]] = {}
     for f in found:
-        if f["category"] == "style":
+        if f["category"] == "style" and f["rule"] == "format":
             by.setdefault(f["path"], []).append(f)
-    out = [f for f in found if f["category"] != "style"]
+    out = [f for f in found if not (f["category"] == "style" and f["rule"] == "format")]
     for group in by.values():
         first = dict(group[0])
         if len(group) > 1:
@@ -481,7 +494,7 @@ def merge(found: list[dict]) -> list[dict]:
     best: dict[tuple, dict] = {}
     for f in sorted(found, key=lambda f: (-rank(f["severity"]), f["suggestion"] is None, not f["fix"])):
         text = f"{f['rule']} {f['message']}".lower()
-        topic = next((t for t in TOPICS if re.search(t, text, re.I)), None)
+        topic = next((t for t in TOPICS if re.search(t, text, re.I)), None) if f["category"] != "style" else None  # a name with "leak" in it is not a leak
         key = (f["path"], f["line"], topic or f"{f['tool']}/{f['rule']}") if f["line"] else (f["path"], f["tool"], f["rule"], f["message"])
         if key not in best:
             best[key] = f
