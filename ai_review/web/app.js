@@ -201,7 +201,7 @@ const saveBar = (...more) => h("div", { class: "savebar" }, h("span", { class: "
 const danger = (...rows) => h("section", { class: "card danger" }, rows.map(([title, text, word, fn]) => h("div", { class: "field" }, h("strong", {}, title), h("p", { class: "small" }, text), h("div", { class: "ctl" }, h("button", { type: "button", class: "bad", onclick: act(fn) }, word)))));
 
 // The settings form is built from the server's schema, so a new option needs no work here.
-const WORDS = { group_settings: "Follow the group's settings", silent: "Silent mode", since_last: "What changed since the last review", describe: "Write the title and description", noise: "Suggest silencing noisy rules", blood_graph: "Build the code graph with Blood", lines: "Comment length (lines)", code: "Show code examples", tone: "Tone", learn: "Learn from agreed and liked comments", summary_lines: "Summary length (lines)", risk: "Risk and review time", requirements: "Requirements not met", wiki_rules: "Wiki rules", callers: "Callers not updated", memory: "Memory fitment", questions: "Questions for the author", walkthrough: "Walkthrough of the files", more_findings: "Other findings",
+const WORDS = { style: "Check code style", from_code: "Learn from the existing code", group_settings: "Follow the group's settings", silent: "Silent mode", since_last: "What changed since the last review", describe: "Write the title and description", noise: "Suggest silencing noisy rules", blood_graph: "Build the code graph with Blood", lines: "Comment length (lines)", code: "Show code examples", tone: "Tone", learn: "Learn from agreed and liked comments", summary_lines: "Summary length (lines)", risk: "Risk and review time", requirements: "Requirements not met", wiki_rules: "Wiki rules", callers: "Callers not updated", memory: "Memory fitment", questions: "Questions for the author", walkthrough: "Walkthrough of the files", more_findings: "Other findings",
   races: "Shared data races", dma: "Cache and DMA safety", data_cache: "Data cache", cache_line: "Cache line (bytes)", atomic_bytes: "Largest atomic access (bytes)", multi_core: "Several cores share memory", lock_functions: "Lock and unlock functions", dma_transmit: "DMA transmit functions", dma_receive: "DMA receive functions", cache_clean: "Cache clean functions", cache_invalidate: "Cache invalidate functions", ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
   warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", check_certificate: "Check the server's certificate", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", docling_url: "Docling address", confluence_rate: "Requests per minute", jira_rate: "Requests per minute",
@@ -225,9 +225,9 @@ function control(name, sc, value, root) {
 }
 // The settings pages of a project. Those with a list show these fields; an unlisted field goes where its section says.
 const CONNECT = { host: "Git repo", webhook: "Webhook", confluence: "Confluence", jira: "Jira", model: "Language model" };
-const SECTIONS = { review: "What to review and post", comments: "Comments and summary", features: "Optional features", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki updates", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
-const FIELDS = { confluence: ["knowledge.confluence_url", "knowledge.confluence_rate"], jira: ["knowledge.jira_url", "knowledge.jira_rate"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
-const SIGN = { general: "box", host: "branch", webhook: "webhook", confluence: "wiki", jira: "check", model: "spark", review: "reviews", comments: "chat", features: "plus", gate: "gate", checks: "check", build: "hammer", embedded: "chip", firmware: "activity", knowledge: "wiki", sandbox: "projects", prompts: "edit", custom: "settings" };
+const SECTIONS = { review: "What to review and post", comments: "Comments and summary", features: "Optional features", gate: "Merge gate", checks: "Checks", style: "Code style", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki updates", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
+const FIELDS = { style: ["checks.style", "style.from_code"], confluence: ["knowledge.confluence_url", "knowledge.confluence_rate"], jira: ["knowledge.jira_url", "knowledge.jira_rate"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
+const SIGN = { general: "box", host: "branch", webhook: "webhook", confluence: "wiki", jira: "check", model: "spark", review: "reviews", comments: "chat", features: "plus", gate: "gate", checks: "check", style: "file", build: "hammer", embedded: "chip", firmware: "activity", knowledge: "wiki", sandbox: "projects", prompts: "edit", custom: "settings" };
 const checkList = rs => h("div", { role: "status" }, card("Connections", { cls: "flush" }, table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message))))));
 // A password box for a value the server holds but never sends back, with a way to remove it.
 function secretBox(input, label, saved, removable = true) {
@@ -335,7 +335,7 @@ async function setupCard(id) {
   return card(left ? "Finish setting up" : "Ready for the first review", { cls: "setup", note: left ? "Reviews start on their own once these are done." : "It starts when a pull request is opened. You can also start one yourself." },
     left ? h("ol", { class: "list steps" }, steps.map(([k, t]) => h("li", {}, mark(c[k][0], c[k][0] === NEEDS ? "To do" : "Done"), link(k === "model" && c.model[0] === NEEDS ? "#/settings" : `#/projects/${id}/settings/${k}`, t)))) : btn("Review a pull request", { icon: "play", kind: "main", onclick: act(() => startReview(id)) }));
 }
-const ABOUT = { general: "Name, group, on or off, clear reviews, delete", review: "What to post, guidelines, chat name, ignored paths", comments: "Length, tone, code examples, parts of the summary", features: "Silent mode, descriptions, noise control, group settings", gate: "When a pull request passes or fails", checks: "Which tools run", build: "Commands to build, test and look for leaks", embedded: "ITCM and DTCM use, stack, growth limits", firmware: "Names of your handlers, tasks, locks and DMA functions", knowledge: "How often it updates, and how much it reads", sandbox: "Image, processor and memory limits", prompts: "What the model is told", custom: "Your own analyzers" };
+const ABOUT = { general: "Name, group, on or off, clear reviews, delete", review: "What to post, guidelines, chat name, ignored paths", comments: "Length, tone, code examples, parts of the summary", features: "Silent mode, descriptions, noise control, group settings", gate: "When a pull request passes or fails", checks: "Which tools run", style: "Learned from your code, or set by you: names, layout, own rules", build: "Commands to build, test and look for leaks", embedded: "ITCM and DTCM use, stack, growth limits", firmware: "Names of your handlers, tasks, locks and DMA functions", knowledge: "How often it updates, and how much it reads", sandbox: "Image, processor and memory limits", prompts: "What the model is told", custom: "Your own analyzers" };
 
 const groupPage = (q, id, at) => settingsPage(q, id, at || "general", true);
 async function settingsPage(q, id, at, group = false) {
@@ -394,6 +394,7 @@ async function settingsPage(q, id, at, group = false) {
     jira() { const f = fields(FIELDS.jira), l = login("jira", "Your own Jira server: a personal access token made in Jira itself, with the user name left empty. Jira Cloud: an API token from id.atlassian.com, and the email of that account."); return page(["Reviews read the ticket a pull request names. What goes into the wiki is picked on the ", link(`#/projects/${id}/wiki/jira`, "Wiki page, under Jira"), "."], h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "jira"); },
     model() { const f = fields(FIELDS.model); return page(["The provider, address and key are set once for all projects, under ", link("#/settings", "Server settings"), `. The default model is ${sch.default_model}.`], h("div", { class: "fields" }, f.el), () => ({ settings: f.get() }), "model"); },
     custom() { const f = fields([".custom"]); return page("Any command in your container that writes a SARIF file, such as a commercial analyzer.", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); },
+    async style() { return stylePage(id, p, group, fields(FIELDS.style), theirs, parent, page, save); },
     prompts() {
       // A prompt that equals the built-in text is stored as empty, so it follows later improvements.
       const list = Object.fromEntries(Object.entries(root.$defs.Prompts.properties).map(([n, sc]) => {
@@ -410,7 +411,75 @@ async function settingsPage(q, id, at, group = false) {
   const links = o => Object.entries(o).map(([k, t]) => [go(k), t, k === at]), all = [[group ? "Group" : "Project", { general: titles.general }], [group ? "Model" : "Connections", connect], ["Reviews", SECTIONS]];
   // Beside the form on a wide screen, a drop-down list on a narrow one.
   const pick = h("select", { onchange: e => { const to = e.target.value; e.target.value = at; location.hash = go(to); } }, all.map(([t, o]) => h("optgroup", { label: t }, Object.entries(o).map(([k, x]) => h("option", { value: k, selected: k === at }, x)))));
-  return [h("div", { class: "split" }, sideNav(group ? "Group settings" : "Project settings", all.map(([t, o]) => [t, links(o)])), h("label", { class: "f narrow" }, h("span", {}, "Settings page"), pick), h("div", { class: "form-page" }, (pages[at] || plain)(), out))];
+  return [h("div", { class: "split" }, sideNav(group ? "Group settings" : "Project settings", all.map(([t, o]) => [t, links(o)])), h("label", { class: "f narrow" }, h("span", {}, "Settings page"), pick), h("div", { class: "form-page" }, await (pages[at] || plain)(), out))];
+}
+// ---- code style: what is followed, where it comes from, and what the team sets itself ---------------
+const LANG = { c: "C", cpp: "C++", python: "Python", javascript: "JavaScript, TypeScript" }, FORMATTER = { c: ".clang-format", cpp: ".clang-format", python: "ruff.toml", javascript: "biome.json" };
+const CASE = ["snake_case", "camelCase", "PascalCase", "UPPER_CASE", "Module_PascalCase"];
+const CONVENTIONS = [["indent", "Indentation", [["tab", "Tabs"], ["2", "2 spaces"], ["3", "3 spaces"], ["4", "4 spaces"], ["8", "8 spaces"]]], ["line_length", "Line length", "number"], ["quotes", "Quotes", [["single", "Single"], ["double", "Double"]], ["python", "javascript"]],
+  ["functions", "Functions", "name"], ["types", "Types", "name"], ["tags", "Struct, union and enum tags", "name", ["c"]], ["variables", "Variables and parameters", "name"], ["globals", "Global variables", "name", ["c", "cpp"]], ["constants", "Macros and enum values", "name", ["c", "cpp"]]];
+const shown = (k, v) => k === "indent" ? (v === "tab" ? "Tabs" : `${v} spaces`) : k === "line_length" ? `${v} characters` : k === "quotes" ? cap(v) : v;
+// A list with "follow what was found", some values, a value of one's own, and "do not check".
+function choose(label, value, off, options, own, found) {
+  const known_ = options.some(([v]) => String(v) === String(value)), pick = h("select", { "aria-label": label }, [["", found ? "Follow what was found" : "Not set"], ...options, own && ["own", own.word], ["off", "Do not check"]].filter(Boolean).map(([v, t]) => h("option", { value: v }, t)));
+  pick.value = off ? "off" : !value ? "" : known_ ? value : "own";
+  const show = () => own && (own.el.hidden = pick.value !== "own"); pick.addEventListener("change", () => { show(); if (pick.value === "own") own.focus(); }); show();
+  return { el: h("div", { class: "choose" }, pick, own?.el), off: () => pick.value === "off", get: () => pick.value === "own" ? own.get() : pick.value === "off" ? "" : pick.value };
+}
+function styleTable(lang, mine, learned) {
+  const l = learned?.languages?.[lang], tools = {}, form = l?.formatter, file = FORMATTER[lang];
+  const from = (k, v) => l?.repository?.[k] ? ["", (l.defined || []).join(", "), l.repository[k]] : l?.names_elsewhere && !["indent", "line_length", "quotes"].includes(k) ? ["", `Checked by ${l.defined.find(f => /tidy|toml/.test(f)) || "another tool"}`] : v ? ["pass", `Existing code, ${Math.floor(100 * v.share)}% of ${v.seen.toLocaleString()}`, v.value] : null;
+  const rows = CONVENTIONS.filter(c => !c[3] || c[3].includes(lang)).map(([k, title, kind]) => {
+    const v = l?.values?.[k], mix = l?.mixed?.[k], got = from(k, v), set = mine[k] || "";
+    let own = null;
+    if (kind === "name") { const i = h("input", { class: "code", value: CASE.includes(set) ? "" : set, placeholder: "g_{snake_case} or /^x_/", "aria-label": `${title}, own pattern`, spellcheck: false }); own = { word: "Own pattern", el: i, focus: () => i.focus(), get: () => i.value.trim() }; }
+    if (kind === "number") { const i = h("input", { type: "number", min: 20, max: 500, value: set, "aria-label": `${title}, characters` }); own = { word: "Own limit", el: i, focus: () => i.focus(), get: () => +i.value || 0 }; }
+    const c = tools[k] = choose(`Your style: ${title}`, set, mine.off.includes(k), kind === "name" ? CASE.map(x => [x, x]) : kind === "number" ? [] : kind, own, !!learned);
+    return h("tr", {}, h("td", {}, h("strong", {}, title)), learned && h("td", {}, got ? [got[2] && h("code", {}, shown(k, got[2])), h("div", { class: "small" }, got[1])] : mix ? [h("span", {}, "Mixed"), h("div", { class: "small" }, `Mostly ${shown(k, mix.value)}, ${Math.floor(100 * mix.share)}% of ${mix.seen.toLocaleString()}. Too mixed for a rule.`)] : h("span", { class: "small" }, "Too little to tell"),
+      v?.against?.length > 0 && !l.repository?.[k] && h("div", { class: "small wrap" }, "Exceptions: ", v.against.slice(0, 3).join(", "))), h("td", {}, c.el));
+  });
+  // The layout as a whole: the formatter's own config file.
+  const text = h("textarea", { class: "code tall", value: mine.config, "aria-label": `Your ${file}`, spellcheck: false }), start = form && h("button", { type: "button", class: "link small", onclick: () => { text.value = form.config; text.dispatchEvent(new Event("input", { bubbles: true })); } }, "Start from the learned settings");
+  const box = h("div", { class: "own-file" }, h("p", { class: "small" }, `Paste a whole ${file}. `, start), text), c = tools.format = choose("Your style: Layout", mine.config ? "own" : "", mine.off.includes("format"), [], { word: `Own ${file}`, el: h("span"), focus: () => text.focus(), get: () => text.value.trim() }, !!learned);
+  const show = () => (box.hidden = c.el.querySelector("select").value !== "own"); c.el.addEventListener("change", show); show();
+  rows.push(h("tr", {}, h("td", {}, h("strong", {}, "Layout"), h("div", { class: "small" }, "Braces, spaces, line breaks")), learned && h("td", {}, l?.native ? [h("code", {}, l.defined[0]), h("div", { class: "small" }, "In the repository")] : form ? [form.use ? "Learned settings" : "Not checked", h("div", { class: "small" }, form.use ? `They keep ${(100 * form.fit).toFixed(0)}% of the existing lines as they are.` : `The best settings would still change ${(100 - 100 * form.fit).toFixed(0)}% of the existing lines, so they would only cause noise.`)] : h("span", { class: "small" }, "Too little to tell")), h("td", {}, c.el)));
+  return { el: [table(["Convention", learned && "What was found", "Your style"].filter(Boolean), rows), h("div", { class: "pad" }, box, form?.config && h("details", {}, h("summary", {}, `Learned ${file}`), code(form.config)))],
+    get: () => ({ ...Object.fromEntries(Object.entries(tools).filter(([k]) => k !== "format").map(([k, c]) => [k, k === "line_length" ? +c.get() || 0 : c.get()])), config: tools.format.get(), off: Object.keys(tools).filter(k => tools[k].off()) }) };
+}
+// The team's own rules, a row each.
+function ruleRows(rules) {
+  const list = h("div", { class: "rule-rows" }), rows = new Set();
+  const add = (r = {}) => {
+    const f = Object.fromEntries([["name", "Name", "No printf"], ["pattern", "Must not contain (regular expression)", "\\bprintf\\("], ["message", "Comment to write", "Use LOG_INF instead."], ["paths", "Only in (optional)", "src/**"]].map(([k, t, ph]) => [k, h("input", { value: r[k] || "", placeholder: ph, class: k === "pattern" || k === "paths" ? "code" : "", "aria-label": t, title: t, spellcheck: false })]));
+    const el = h("div", { class: "rule-row" }, Object.values(f), btn("", { icon: "trash", kind: "ghost", label: "Remove this rule", onclick: () => { rows.delete(row); el.dispatchEvent(new Event("input", { bubbles: true })); el.remove(); } })), row = { get: () => Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value.trim()])) };
+    rows.add(row); list.append(el); return f.name;
+  };
+  rules.forEach(add);
+  return { el: [h("div", { class: "rule-row heads small", "aria-hidden": "true" }, ["Name", "New lines must not contain", "Comment to write", "Only in"].map(t => h("span", {}, t)), h("span")), list, btn("Add a rule", { icon: "plus", onclick: () => add().focus() })],
+    get: () => [...rows].map(r => r.get()).filter(r => r.name || r.pattern) };
+}
+let styleTab = ""; // the language last looked at
+async function stylePage(id, p, group, top, theirs, parent, page, save) {
+  const s = p.settings.style, d = group ? null : await api(`/projects/${id}/style`), learned = d?.learned?.languages ? d.learned : d ? { languages: {}, lint: {} } : null, busy = d?.job && (d.job.active || d.job.state === "failed");
+  const found = Object.keys(LANG).filter(k => learned?.languages[k]), langs = Object.fromEntries(Object.keys(LANG).map(k => [k, styleTable(k, s[k], learned)])), body = h("div");
+  let at = LANG[styleTab] ? styleTab : found.sort((a, b) => learned.languages[b].files - learned.languages[a].files)[0] || "c";
+  const about = k => learned?.languages[k] ? `Read ${learned.languages[k].read} of ${plural(learned.languages[k].files, "file")}, those the team changes most first.` : learned ? "Not enough of this language here to learn from." : "";
+  const draw = () => body.replaceChildren(h("p", { class: "small pad" }, [about(at), `style.${at}` in theirs && !p.own.includes(`style.${at}`) && ` From ${parent}. A change sets it for this project alone.`].filter(Boolean).join(" ")), ...[langs[at].el].flat(9).filter(Boolean)); draw();
+  const rules = ruleRows(s.rules), words = h("textarea", { value: s.words, placeholder: "Every public function has a comment that says what it returns.\nError codes are negative errno values." }), off = h("textarea", { class: "code", value: s.lint_off.join("\n"), placeholder: "ruff/SIM108" });
+  const lint = Object.entries(learned?.lint || {}), keep = Object.fromEntries(lint.map(([k]) => [k, h("input", { type: "checkbox", checked: s.lint_keep.includes(k), "aria-label": `Check ${k} anyway` })]));
+  const relearn = act(async () => { await api(`/projects/${id}/style/learn`, "POST"); await render(); toast("Reading the code."); });
+  const get = () => { const t = top.get(); return { settings: { ...t, style: { ...t.style, ...Object.fromEntries(Object.entries(langs).map(([k, f]) => [k, f.get()])), rules: rules.get(), words: words.value.trim(), lint_off: off.value.split("\n").map(x => x.trim()).filter(Boolean), lint_keep: [...s.lint_keep.filter(k => !(k in keep)), ...Object.keys(keep).filter(k => keep[k].checked)] } } }; };
+  return [busy && jobCard(d.job, { then: refresh }), d?.error && !busy && notice("care", d.error),
+    h("form", { class: "style-page", "data-guard": true, onsubmit: act(async () => { await save(get()); await render(); toast("Saved."); }) },
+      card("Code style", { note: "Your own style counts first, then the repository's config files, then what most of the existing code does. Reviews comment only on lines a change adds." , end: !group && !d.job?.active && btn(d.at ? "Learn again" : "Learn now", { icon: "retry", onclick: relearn }) }, h("div", { class: "fields" }, top.el),
+        d && h("p", { class: "small" }, d.at && d.learned?.languages ? `Learned from commit ${d.sha}, ${when(d.at)}. It stays like this until you learn again.` : "Nothing is learned yet. The first review does it, or start it here.")),
+      card("Conventions", { cls: "flush", end: segments("Language", Object.entries(LANG).sort(([a], [b]) => found.includes(b) - found.includes(a)), at, k => { at = styleTab = k; draw(); }) }, body),
+      card("Your own rules", { note: "Each is a pattern that new lines must not contain. No language model is needed." }, rules.el),
+      card("Rules in plain words", { note: "One per line. The language model holds each change against them and comments on what breaks one." }, words),
+      card("Lint rules", { note: learned && (lint.length ? "Much of the existing code breaks these small rules, so reviews leave them out. Tick one to check it anyway." : "Small lint rules that much of the existing code breaks are listed here and left out of reviews.") },
+        lint.length > 0 && table(["Check anyway", "Rule", "#Files that break it", "Example"], lint.map(([k, x]) => h("tr", {}, h("td", {}, keep[k]), h("td", { class: "nowrap" }, h("code", {}, k)), h("td", { class: "num" }, `${x.files} of ${x.of}`), h("td", { class: "wrap small" }, x.message)))),
+        field("Leave out as well", off, "One rule per line, as tool/rule. A * stands for anything, e.g. ruff/SIM*")),
+      saveBar())];
 }
 async function settingsList(id) {
   const [p, llm] = await Promise.all([api("/projects/" + id), api("/llm")]), c = connections(p, llm), out = h("div"), go = k => `#/projects/${id}/settings/${k}`;
@@ -453,10 +522,10 @@ function jobCard(job, { open = false, then = null, heading = "h2" } = {}) {
   return el;
 }
 const refresh = () => { if (clean) render(); }; // typed text is not thrown away
-const KINDS = { review: "reviews", index: "graph", sync: "retry", wiki: "wiki", chat: "chat", likes: "preferences" }, BUSY = ["queued", "running", "pausing", "cancelling", "retrying", "paused"];
+const KINDS = { review: "reviews", index: "graph", style: "file", sync: "retry", wiki: "wiki", chat: "chat", likes: "preferences" }, BUSY = ["queued", "running", "pausing", "cancelling", "retrying", "paused"];
 async function activityPage(q, group, project) {
   const list = h("div", { class: "items" }), tools = h("div", { class: "tools" }), here = location.hash; let v = "", all = await api("/jobs?" + scopeOf(group, project));
-  const views = [["", "Everything"], ["now", "Active"], ["failed", "Failed"], ["wiki", "Wiki"], ["sync", "Confluence and Jira"], ["index", "Code graph"], ["review", "Reviews"], ["chat", "Comments"]];
+  const views = [["", "Everything"], ["now", "Active"], ["failed", "Failed"], ["wiki", "Wiki"], ["sync", "Confluence and Jira"], ["index", "Code graph"], ["style", "Code style"], ["review", "Reviews"], ["chat", "Comments"]];
   const has = (j, v) => !v || (v === "now" ? BUSY.includes(j.state) : v === "failed" ? ["failed", "retrying"].includes(j.state) : j.kind === v || (v === "chat" && j.kind === "likes"));
   const row = j => h("a", { class: "item job-row", href: `#/jobs/${j.id}`, "data-nav": true }, signOnly(...STATE[j.state]), icon(KINDS[j.kind] || "activity"), h("span", { class: "name" }, j.title, h("span", { class: "small" + (j.error ? " hot" : "") }, j.error || (j.active ? j.step : ""))), h("span", { class: "end" }, j.active && j.total > 0 && [fillBar(100 * j.done / j.total, " plain"), h("span", { class: "small" }, `${j.done} of ${j.total}`)], !["done", "running"].includes(j.state) && h("span", { class: "small" }, STATE[j.state][1]), !project && h("span", { class: "tag" }, glyph(j.project), j.project), h("span", { class: "took" }, took(j)), ago(j.at)));
   const draw = () => {

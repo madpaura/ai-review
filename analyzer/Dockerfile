@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/tools && /opt/tools/bin/pip install --no-cache-dir \
       ruff==0.* bandit==1.* semgrep==1.* yamllint==1.* detect-secrets==1.* \
-      lizard==1.* hadolint-bin==2.* pyelftools==0.* tree-sitter==0.* tree-sitter-c==0.* tree-sitter-cpp==0.* pytest pytest-cov
+      lizard==1.* hadolint-bin==2.* pyelftools==0.* tree-sitter==0.* tree-sitter-c==0.* tree-sitter-cpp==0.* tree-sitter-javascript==0.* tree-sitter-typescript==0.* pyyaml==6.* pytest pytest-cov
 RUN npm install -g @biomejs/biome@2
 COPY review_analyzer /opt/review/review_analyzer
 ENV PATH=/opt/tools/bin:$PATH PYTHONPATH=/opt/review PYTHONDONTWRITEBYTECODE=1 \

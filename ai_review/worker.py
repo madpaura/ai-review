@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
-from . import chat, gitops, jobs, learn, pipeline, scope
+from . import chat, gitops, jobs, learn, pipeline, scope, style
 from .config import settings
 from .db import Pick, Project, PullRequest, Source, now, session
 from .knowledge import pictures, sources, wiki
@@ -31,6 +31,19 @@ def do_likes(project_id: int, number: int) -> None:
 
 def do_index(project_id: int) -> None:
     log.info("indexed project %s: %s", project_id, pipeline.index_project(project_id))
+
+
+def do_style(project_id: int) -> None:
+    """Learn the style of the existing code, in place of what was learned before."""
+    p, cfg, _, host = pipeline.open_project(project_id)
+    branch = cfg.branch or gitops.default_branch(host)
+    jobs.progress(f"Fetching {branch}", 0, 0)
+    with pipeline.repo_lock(project_id):
+        jobs.checkpoint()
+        repo, _, sha = gitops.fetch(project_id, host, branch=branch)
+    row = style.learn(p, cfg, repo, sha)
+    if row.error:
+        raise RuntimeError(row.error)
 
 
 def do_sync(project_id: int, kind: str, since: str = "") -> None:
@@ -103,7 +116,7 @@ def do_wiki(project_id: int, sync: bool = False, since: str = "") -> None:
         raise RuntimeError(" ".join(failed))
 
 
-HANDLERS = {"review": do_review, "chat": lambda project_id, event: chat.handle(project_id, event), "index": do_index, "likes": do_likes, "sync": do_sync, "wiki": do_wiki}
+HANDLERS = {"review": do_review, "chat": lambda project_id, event: chat.handle(project_id, event), "index": do_index, "likes": do_likes, "style": do_style, "sync": do_sync, "wiki": do_wiki}
 
 
 def sweep() -> None:
