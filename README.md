@@ -120,10 +120,11 @@ Use a separate bot account, so comments do not appear under a person's name. To 
 | Area | What is covered |
 |---|---|
 | Lint and style | ruff, biome, shellcheck, hadolint, yamllint, clang-format |
-| Static analysis | cppcheck (optional MISRA), clang-tidy, complexity, callers left behind by a changed signature |
+| Static analysis | cppcheck (optional MISRA), clang-tidy (again with the real flags after a build), complexity that the change adds, callers left behind by a changed signature |
+| What a change takes away | Checks, locks, alignment, `volatile` and cache calls that were there before and are still needed |
 | Security | semgrep with the rules in `analyzer/review_analyzer/rules` and your own in `.semgrep/`, bandit, committed secrets, vulnerable dependencies (osv.dev) |
-| Memory leaks | cppcheck and clang analyzer on the source, valgrind on your programs, AddressSanitizer and UBSan output from your tests |
-| Embedded | ITCM, DTCM, RAM and flash use against the base branch, placement plan, worst-case stack, DMA buffers in DTCM, blocking calls in interrupts |
+| Memory | Allocations used without a check, leaks on early returns, use after free and double free, also for the allocators of Zephyr, FreeRTOS and RT-Thread and your own. cppcheck and clang analyzer on the source, valgrind on your programs, AddressSanitizer and UBSan output from your tests |
+| Embedded | ITCM, DTCM, RAM and flash use against the base branch, placement plan, worst-case stack (for Zephyr of each thread and of interrupts), DMA buffers in DTCM, blocking calls in interrupts or under a spinlock, returns with a lock held |
 | Interrupts and tasks | Lost updates, torn 64-bit values and missing `volatile` in data shared between interrupts, RTOS tasks and the main loop |
 | Cache and DMA | Missing cache clean or invalidate, shared cache lines, missing barriers, DMA buffers on the stack |
 | Requirements | Each requirement in the linked ticket marked met, partial, missing or unclear |
@@ -169,13 +170,14 @@ Turn on **Embedded memory fitment**, then set the firmware build command and the
 
 - The build must find `arm-none-eabi-gcc` through `PATH`. A wrapper adds `-g -fcallgraph-info=su`, which gives source lines and stack use.
 - The placement plan uses interrupt call paths and names. Give it a CSV of `symbol,cycles` from a target run under **Cycle profile** to use measurements instead.
+- With Zephyr, set the ELF to `build/zephyr/zephyr.elf`. The regions come from the `linker.cmd` that the build writes next to it.
 - Stack depth leaves out calls through function pointers and into prebuilt libraries. It names the library calls it skipped.
 
 ### Shared data and DMA
 
 These two checks read the source, so they need no firmware build. They cover Cortex-M and Cortex-R and run on every C and C++ change. A finding is posted only if the change touches one side of the problem.
 
-- **Interrupts** are found by name (`X_IRQHandler`, `HAL_..._Callback`), by attribute or pragma (`interrupt("FIQ")`, `__irq`, `#pragma INTERRUPT`), and by registration (`XScuGic_Connect`, `NVIC_SetVector`, `IRQ_CONNECT`). **Tasks** come from FreeRTOS, CMSIS-RTOS, Zephyr, ThreadX, uC/OS, RT-Thread and pthread calls.
+- **Interrupts** are found by name (`X_IRQHandler`, `HAL_..._Callback`), by attribute or pragma (`interrupt("FIQ")`, `__irq`, `#pragma INTERRUPT`), and by registration (`XScuGic_Connect`, `NVIC_SetVector`, `IRQ_CONNECT`). **Tasks** come from FreeRTOS, CMSIS-RTOS, Zephyr, ThreadX, uC/OS, RT-Thread and pthread calls. In Zephyr drivers, `dev->data` is followed as shared data, and interrupt handlers, work items, DMA and timer callbacks and the functions of a driver's API table are told apart.
 - On Cortex-R, IRQ and FIQ are separate: turning off IRQ does not protect data that a FIQ handler changes. If several cores share memory, turn on **Several cores share memory**. Leave it off for lockstep cores.
 - Cache rules run only for a core with a data cache. CMSIS, Xilinx, TI Hercules and Zephyr cache calls are known, as are the CP15 instructions in your own assembly helpers.
 - Enter your own names under **Interrupts, tasks and DMA**: handlers, lock pairs, DMA start functions, cache functions and non-cacheable sections.
@@ -270,6 +272,7 @@ Reviews, wiki builds, Confluence and Jira reads and code graph builds run as job
 | `analyzer/` | the review container |
 | `graph_blood/` | the optional graph builder in Blood. It follows `parse.py` and `link` in `graph.py`, so change them together |
 | `tests/fakes.py` | simulated hosts and model |
+| `quality/` | planted defects and real bugs in Zephyr, to measure what a review finds. Run it after a change to a check or a prompt |
 
 Tables are created at first start, and `db.init()` adds the columns that came later. There is no migration tool, so a new column needs a line there.
 

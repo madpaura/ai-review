@@ -98,15 +98,17 @@ def hygiene(pr: PR, diffs: list[FileDiff], tickets: list[str], cfg: ProjectSetti
     if cfg.gate.require_ticket and not tickets:
         out.append(finding("pull-request", "no-ticket", "lint", cfg.gate.fail_on, "No Jira key was found in the title, branch or description."))
     code = [d for d in diffs if language(d.path) and not TEST.search(d.path) and len(d.added) >= 10]
-    if code and not any(TEST.search(d.path) for d in diffs):
+    if code and not any(TEST.search(d.path) and language(d.path) for d in diffs):
         out.append(finding("pull-request", "no-tests", "test", "low", f"{sum(len(d.added) for d in code)} lines of code were added and no test changed."))
     for d in diffs:
         if d.status == "binary" and (head / d.path).is_file() and not (head / d.path).is_symlink() and (head / d.path).stat().st_size > 5_000_000:
             out.append(finding("pull-request", "large-binary", "lint", "medium", "A binary over 5 MB is added to git history for good.", d.path, fix="Use Git LFS or an artifact store."))
+        opened = False
         for ln in d.text.split("\n"):
             m = re.match(r"\s*(\d+) \+(<{7} |={7}$|>{7} )", ln)
-            if m and m[2][0] != "=":
+            if m and m[2][0] != "=" and not (opened and m[2][0] == ">"):  # one comment for each conflict
                 out.append(finding("pull-request", "conflict-marker", "build", "critical", "A merge conflict marker was committed.", d.path, int(m[1])))
+                opened = m[2][0] == "<"
     return out
 
 

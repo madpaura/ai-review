@@ -19,7 +19,7 @@ def main() -> None:
     config = json.loads(Path("/in/config.json").read_text())
     if phase == "static":
         from .static import CHECKS
-        ctx = Ctx(Path("/src"), config, config["changed"])
+        ctx = Ctx(Path("/src"), config, config["changed"], base=Path("/base") if Path("/base").is_dir() else None)
         for group, tools in CHECKS.items():
             on = config.get("checks", {}).get(group, True)
             if on in (False, "off"):

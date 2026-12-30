@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import embedded
 from .common import Ctx, Finding, loads, run
-from .static import sarif
+from .static import sarif, tidy_after_build
 
 WARNING = re.compile(r"^([^\s:][^:\n]*):(\d+):\d+: (warning|error|fatal error): (.+?)(?: \[(-W[^\]]+)\])?$", re.M)
 
@@ -17,7 +17,7 @@ WARNING = re.compile(r"^([^\s:][^:\n]*):(\d+):\d+: (warning|error|fatal error): 
 def step(ctx: Ctx, name: str, cmd: str, cwd: Path, timeout: int, env: dict | None = None):
     r = run(cmd, cwd, timeout, env, shell=True)
     ctx.tools.append({"name": name, "status": "ok" if r.code == 0 else "timeout" if r.timed_out else "failed",
-                      "detail": "" if r.code == 0 else (r.err or r.out)[-1500:]})
+                      "detail": "" if r.code == 0 else "\n".join(x.strip()[-750:] for x in (r.err, r.out) if x.strip())})  # ninja reports errors on stdout
     return r
 
 
@@ -127,6 +127,8 @@ def execute(ctx: Ctx, base: Path | None) -> None:
         if r.code:
             ctx.add(Finding("build", "build-failed", "build", "critical", "The build fails on this branch.", always=True,
                             fix="The end of the build log is in the run details."))
+    if checks.get("static", True) and build.get("command"):
+        tidy_after_build(ctx)
     if build.get("test_command"):
         r = step(ctx, "tests", build["test_command"], ctx.root, limit)
         ctx.metrics["tests_passed"] = r.code == 0
@@ -150,6 +152,8 @@ def execute(ctx: Ctx, base: Path | None) -> None:
             compiler_output(ctx, log)
             if base:
                 step(ctx, "firmware build (base)", cmd, base, limit, embedded.build_flags_shim(base))
+            if checks.get("static", True) and not any(t["name"] == "clang-tidy (build)" for t in ctx.tools):
+                tidy_after_build(ctx)
             note = embedded.analyse(ctx, base, log, r.code == 0)
             ctx.tools.append({"name": "tcm-fitment", "status": "failed" if note else "ok", "detail": note or ""})
             if r.code and not any(f.rule == "region-overflow" for f in ctx.findings):

@@ -28,7 +28,7 @@ ai_review = ["web/*"]
 [tool.ruff]
 line-length = 140
 target-version = "py312"
-extend-exclude = ["examples"]
+extend-exclude = ["examples", "quality/zephyr_cases.py"]
 [tool.ruff.lint]
 select = ["E", "F", "B", "I", "UP", "SIM"]
 ignore = ["E501", "B008", "SIM108", "E702"]

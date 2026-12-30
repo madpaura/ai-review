@@ -5,7 +5,9 @@ what did this change add, what should move in or out of ITCM/DTCM, and is the st
 """
 from __future__ import annotations
 
+import ast
 import csv
+import operator
 import os
 import re
 import shutil
@@ -61,33 +63,46 @@ class Image:
     absolutes: dict[str, int] = field(default_factory=dict)
 
 
+OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.floordiv, ast.LShift: operator.lshift}
+
+
 def num(text: str) -> int:
-    """Parse linker numbers such as 0x20000000, 128K, 1M or simple sums of them."""
-    total = 0
-    for part in re.split(r"\s*\+\s*", text.strip()):
-        m = re.fullmatch(r"(0[xX][0-9a-fA-F]+|\d+)\s*([kKmM]?)", part)
-        if not m:
-            raise ValueError(f"cannot read the number {text!r}")
-        total += int(m[1], 0) * {"": 1, "k": 1024, "m": 1024 ** 2}[m[2].lower()]
-    return total
+    """Linker numbers such as 0x20000000, 128K, 1M or (512 * 1K - 0x200)."""
+    plain = re.sub(r"\b(0[xX][0-9a-fA-F]+|\d+)([kKmM])\b", lambda m: f"({m[1]}*{1024 if m[2] in 'kK' else 1024 ** 2})", text.strip())
+
+    def value(n: ast.AST) -> int:
+        if isinstance(n, ast.Constant) and type(n.value) is int:
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in OPS:
+            return OPS[type(n.op)](value(n.left), value(n.right))
+        raise ValueError(f"cannot read the number {text!r}")
+
+    try:
+        return value(ast.parse(plain, mode="eval").body)
+    except (SyntaxError, ZeroDivisionError, RecursionError):
+        raise ValueError(f"cannot read the number {text!r}") from None
 
 
 def regions_from_ld(text: str) -> list[Region]:
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     m = re.search(r"\bMEMORY\s*\{(.*?)\}", text, re.S)
     out = []
-    for r in re.finditer(r"([\w.]+)\s*(?:\([^)]*\))?\s*:\s*(?:ORIGIN|org|o)\s*=\s*([^,]+),\s*(?:LENGTH|len|l)\s*=\s*([\w+ ]+)", m[1] if m else ""):
+    # Zephyr writes several regions on one line, so a length also ends where the next region starts.
+    for r in re.finditer(r"([\w.]+)\s*(?:\([^)]*\))?\s*:\s*(?:ORIGIN|org|o)\s*=\s*([^,]+),\s*(?:LENGTH|len|l)\s*=\s*([^\n]+?)(?=\s*(?:\n|$|[A-Za-z_][\w.]*\s*(?:\([^)]*\))?\s*:))", m[1] if m else ""):
         try:
             out.append(Region(r[1], num(r[2]), num(r[3])))
         except ValueError:
             continue
-    return out
+    # Zephyr's FLASH and RAM may be the ITCM and DTCM under a second name. IDT_LIST never reaches the chip.
+    tcm = {(r.origin, r.length) for r in out if r.kind in ("itcm", "dtcm")}
+    return [r for r in out if r.name != "IDT_LIST" and (r.kind in ("itcm", "dtcm") or (r.origin, r.length) not in tcm)]
 
 
 def find_regions(root: Path, cfg: dict) -> list[Region]:
     if cfg.get("regions"):
         return [Region(r["name"], num(str(r["origin"])), num(str(r["length"]))) for r in cfg["regions"]]
-    names = [cfg["linker_script"]] if cfg.get("linker_script") else sorted(str(p.relative_to(root)) for p in root.rglob("*.ld") if ".git" not in p.parts)
+    made = root / Path(cfg.get("elf", "")).parent / "linker.cmd"  # Zephyr generates its linker script next to the ELF
+    names = [cfg["linker_script"]] if cfg.get("linker_script") else [str(made.relative_to(root))] if made.is_file() else sorted(str(p.relative_to(root)) for p in root.rglob("*.ld") if ".git" not in p.parts)
     for n in names:
         found = regions_from_ld((root / n).read_text("utf-8", "replace"))
         if found:
@@ -250,7 +265,60 @@ def build_flags_shim(work: Path) -> dict:
             (shim / cc).write_text(f'#!/bin/bash\nfor a in "$@"; do if [ "$a" = -c ]; then exec {real} "$@" -g -fcallgraph-info=su; fi; done\n'
                                    f'exec {real} "$@"\n')
             (shim / cc).chmod(0o755)
-    return {"PATH": f"{shim}:{os.environ['PATH']}"}
+    env = {"PATH": f"{shim}:{os.environ['PATH']}"}
+    if any(k.startswith("ZEPHYR_") for k in os.environ) or (work / "west.yml").is_file():
+        # Zephyr calls its compiler by full path, and takes extra flags from here.
+        env["EXTRA_CFLAGS"] = f"{os.environ.get('EXTRA_CFLAGS', '')} -g -fcallgraph-info=su".strip()
+    return env
+
+
+# ---- Zephyr's stacks: one for each thread, one for interrupts ---------------------------------
+
+THREAD = re.compile(r"\bK_(?:KERNEL_)?THREAD_DEFINE\s*\(\s*(\w+)\s*,[^;]*?,\s*(\w+)\s*,|\bk_thread_create\s*\(\s*[^,;]+,\s*(\w+)\s*,\s*(?:\w+\s*\([^;()]*\)|[^,;()]+)\s*,\s*(?:\(\s*k_thread_entry_t\s*\)\s*)?&?(\w+)\s*,")
+IRQ = re.compile(r"\bIRQ_(?:DIRECT_)?CONNECT\s*\(\s*(?:[^,;()]|\([^;()]*\))+,\s*(?:[^,;()]|\([^;()]*\))+,\s*(\w+)\s*[,)]")
+
+
+def zephyr_stacks(img: Image) -> list[tuple[str, str, int, list[str]]]:
+    """(what, stack symbol, size, functions that start on it), read from the sources that are in the image."""
+    size = {n: s.size for n, s in img.syms.items() if not s.func}
+    out = [("The main thread", "z_main_stack", size.get("z_main_stack", 0), ["bg_thread_main", "main"])]
+    irqs = []
+    for src in sorted({s.path for s in img.syms.values() if s.path}):
+        try:
+            text = Path(src).read_text("utf-8", "replace")
+        except OSError:
+            continue
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+        for m in THREAD.finditer(text):
+            stack, entry = (f"_k_thread_stack_{m[1]}", m[2]) if m[1] else (m[3], m[4])
+            if size.get(stack):
+                out.append((f"Thread `{m[1] or entry}`", stack, size[stack], [entry]))
+        irqs += [m[1] for m in IRQ.finditer(text)]
+    out.append(("Interrupts", "z_interrupt_stacks", size.get("z_interrupt_stacks", 0), irqs))
+    return out
+
+
+def check_zephyr_stacks(ctx: Ctx, img: Image, old: Image | None, base: Path | None, frames: dict, calls: dict, extra: int) -> list[dict]:
+    was = {}
+    if old and base:
+        f, c, _ = stack_graph(base)
+        was = {sym: (max((deepest(e, f, c)[0] for e in entries), default=0), size) for _, sym, size, entries in zephyr_stacks(old)}
+    rows = []
+    for who, sym, size, entries in zephyr_stacks(img):
+        depth, path, _ = max((deepest(e, frames, calls) for e in entries if e in frames), key=lambda t: t[0], default=(0, [], set()))
+        if not size or not depth:
+            continue
+        need = depth + (0 if who == "Interrupts" else extra)
+        rows.append({"name": who.replace("`", ""), "size": size, "worst": need, "path": path})
+        if need <= size * 0.9 or (sym in was and was[sym][0] >= depth and was[sym][1] <= size):
+            continue  # it fits, or this change did not make it worse
+        big = max(path, key=lambda n: frames.get(n, 0))
+        spot = next((img.syms[n] for n in sorted(path, key=lambda n: -frames.get(n, 0)) if n in img.syms and img.syms[n].path and ctx.rel(img.syms[n].path) in ctx.changed), None)
+        ctx.add(Finding("tcm-fitment", "stack-overflow-risk", "embedded", "critical" if need > size else "high",
+                        f"{who} may need {need:,} bytes of stack and has {size:,}. `{big}` alone takes {frames.get(big, 0):,}. Deepest path: {' → '.join(path[:8])}.",
+                        ctx.rel(spot.path) if spot else "", spot.line if spot else 0, always=True,
+                        fix="Move large local arrays to static storage, or make this stack bigger."))
+    return rows
 
 
 def analyse(ctx: Ctx, base: Path | None, build_log: str, built: bool) -> str | None:
@@ -323,20 +391,25 @@ def analyse(ctx: Ctx, base: Path | None, build_log: str, built: bool) -> str | N
         need = depth + isr[0] + (int(cfg.get("exception_frame", 104)) if isr[0] else 0)
         size = cfg.get("stack_size") or next((img.absolutes[n] for n in ("_Min_Stack_Size", "__stack_size__", "__STACK_SIZE", "_stack_size") if n in img.absolutes), None)
         size = num(str(size)) if size else None
+        zephyr = "z_main_stack" in img.syms
+        if zephyr:  # interrupts have a stack of their own there
+            need, size = need - isr[0], img.syms["z_main_stack"].size
         stack = {"worst": need, "main": depth, "isr": isr[0], "path": path, "isr_path": isr[1], "size": size,
                  "uncounted": sorted({c for n in path + isr[1] for c in calls.get(n, ()) if c not in frames})[:10],
                  "unbounded": sorted(rec | isr[2] | (dynamic & set(path + isr[1])))}
-        if size and need > size * 0.9:
+        if zephyr:
+            stack["threads"] = check_zephyr_stacks(ctx, img, old, base, frames, calls, int(cfg.get("exception_frame", 104)))
+        elif size and need > size * 0.9:
             blind = stack["uncounted"]
             ctx.add(Finding("tcm-fitment", "stack-overflow-risk", "embedded", "critical" if need > size else "high",
                             f"Worst-case stack use is {need:,} bytes and {size:,} are reserved. Deepest path: {' → '.join(path[:8])}"
                             + (f", interrupted by {' → '.join(isr[1][:5])}" if isr[1] else "") + "."
                             + (f" Library calls with unknown frames are not counted: {', '.join(blind)}." if blind else ""), always=True,
                             fix="Move large local arrays to static storage or increase the stack."))
-        for n in sorted(rec):
+        for n in sorted(frames):  # also in threads and interrupts, which main does not call
             s = img.syms.get(n)
-            if s and s.path and ctx.rel(s.path) in ctx.changed:
-                ctx.add(Finding("tcm-fitment", "recursion", "embedded", "medium", f"`{n}` is recursive, so its stack use has no static limit.",
+            if s and s.path and ctx.rel(s.path) in ctx.changed and n in deepest(n, frames, calls)[2]:
+                ctx.add(Finding("tcm-fitment", "recursion", "embedded", "medium", f"`{n.split('.')[0]}` is recursive, so its stack use has no static limit.",
                                 s.path, s.line, fix="Use a loop with a bounded work list."))
     ctx.metrics["memory"] = {"regions": table, "moves": moves[:20], "stack": stack, "profiled": bool(profile)}
     return None

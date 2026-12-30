@@ -1,6 +1,7 @@
 """Data shared between interrupts, tasks and the main loop without protection."""
 from __future__ import annotations
 
+import difflib
 import re
 from collections import Counter, defaultdict
 
@@ -13,7 +14,37 @@ WAIT = {"r": "reads", "w": "writes", "rmw": "changes"}
 def program(ctx: Ctx) -> Program:
     if not hasattr(ctx, "_program"):
         ctx._program = Program(ctx)
+        lost_protection(ctx, ctx._program)
     return ctx._program
+
+
+PROTECTION = re.compile(r"lock|irq|critical|mutex|_sem_|cache|barrier|volatile|atomic|_d[ms]b|interrupt", re.I)
+
+
+CHECKS = re.compile(r"\b(if|goto|return)\b|free\s*\(|\bassert|__ASSERT|=\s*NULL\b", re.I)
+
+
+def lost_protection(ctx: Ctx, p: Program) -> None:
+    """Remember the functions where the change removes a lock, a barrier or the like, since nothing may be left there to point at."""
+    if ctx.base is None:
+        return
+    for path in ctx.files(*C_EXT):
+        old = ctx.base / path
+        if not old.is_file() or old.is_symlink():
+            continue
+        a, b = old.read_text("utf-8", "replace").split("\n"), (ctx.root / path).read_text("utf-8", "replace").split("\n")
+        spans = [(f.line, f.end) for m in p.files if m.path == path for f in m.funcs]
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+            if tag not in ("delete", "replace"):
+                continue
+            was, now = code(a[i1:i2]), code(b[j1:j2])
+            for pattern, into in ((PROTECTION, ctx.unguarded), (CHECKS, ctx.unchecked)):
+                if len(pattern.findall(was)) > len(pattern.findall(now)):
+                    into.setdefault(path, []).extend(s for s in spans if s[0] <= j1 + 1 <= s[1])
+
+
+def code(lines: list[str]) -> str:
+    return re.sub(r"/\*.*?\*/|//[^\n]*|^\s*\*[^\n]*", "", "\n".join(lines), flags=re.S | re.M)
 
 
 def data_races(ctx: Ctx):
@@ -52,7 +83,9 @@ def data_races(ctx: Ctx):
         v = p.kind_of(key, path)
         if v is None or v.atomic or v.const or "[?]" in path or (v.dims and v.dims != [None]):
             continue  # an element at an unknown index may not be the same one
-        shown = key.split(":")[-1].replace("::", ".") + path if ":" in key and "::" not in key else key.split(":", 1)[-1].split("::")[-1] + path
+        if KERNEL_OBJECT.match(p.resolve(v.type)) or SELF_GUARDED.search(path):
+            continue  # it is made for sharing
+        shown = "data->" + path[1:] if key[0] == "@" else key.split(":")[-1].replace("::", ".") + path if ":" in key and "::" not in key else key.split(":", 1)[-1].split("::")[-1] + path
         size = p.size(v)
         wide = size is not None and size > word and not v.dims
         found = None
@@ -63,18 +96,32 @@ def data_races(ctx: Ctx):
                 found = against_isr(p, shown, v, kind, theirs, mine, wide, size, multi, fix)
             if found:
                 break
-        found = found or between_tasks(shown, sides, starts, wide, size, multi, fix)
+        found = found or (between_tasks(shown, sides, starts, wide, size, multi, fix) if key[0] != "@" else None)
         if found:
             rule, sev, msg, advice, spots = found
-            spot = next(((f, ln) for f, ln in spots if ctx.touches(f, ln)), None)
+            spot = next(((f, ln) for f, ln in spots if ctx.touches(f, ln)), None) or next(((f, ln) for f, ln in spots if ctx.affects(f, ln)), None)
             if spot is None and ctx.touches(v.path, v.line):
                 spot = (v.path, v.line)
+            if spot is None and (at_call := unguarded_call(ctx, p, spots)):
+                spot, msg = at_call, msg + " This change calls it without the lock."
             if spot:
-                ctx.add(Finding("data-races", rule, "embedded", sev, msg, *spot, fix=advice, data={"variable": shown}))
+                ctx.add(Finding("data-races", rule, "embedded", sev, msg, *spot, fix=advice, data={"variable": shown}, always=True))
     ctx.metrics["contexts"] = {"interrupts": len(p.isr), "tasks": len(p.task), "files": len(p.files)}
     return p.note()
 
 
+def unguarded_call(ctx: Ctx, p: Program, spots: list) -> tuple[str, int] | None:
+    """The change removed a lock around a call to the function that touches the data."""
+    for f in p.funcs.values():
+        if any(path == f.path and f.line <= ln <= f.end for path, ln in spots):
+            for k, ln, held in p.callers_of(f.key):
+                if not held and any(a <= ln <= b for a, b in ctx.unguarded.get(p.funcs[k].path, ())):
+                    return p.funcs[k].path, ln
+    return None
+
+
+KERNEL_OBJECT = re.compile(r"(k_|z_|_|sys_|atomic|onoff_|gpio_callback|ring_buf|net_buf|pm_|rtio|mpsc)\w*$|\w*(spinlock|mutex|sem|Semaphore|Queue)\w*$")
+SELF_GUARDED = re.compile(r"(lock|sem|mutex|sync|work|queue|fifo|msgq|timer)(\.|$)")
 STARTUP_ROOT = re.compile(r"(^|_)(init|setup)(_|$)|(?<=[a-z0-9])(Init|Setup)(?![a-z])")
 
 

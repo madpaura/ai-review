@@ -35,6 +35,9 @@ class Ctx:
     findings: list[Finding] = field(default_factory=list)
     tools: list[dict] = field(default_factory=list)
     metrics: dict = field(default_factory=dict)
+    base: Path | None = None  # the code before the change
+    unguarded: dict[str, list[tuple[int, int]]] = field(default_factory=dict)  # functions that lost a lock, barrier or cache call
+    unchecked: dict[str, list[tuple[int, int]]] = field(default_factory=dict)  # functions that lost a check or a clean-up
 
     def files(self, *exts: str) -> list[str]:
         return [p for p in sorted(self.changed) if p.lower().endswith(exts) and self.real(p)]
@@ -46,6 +49,10 @@ class Ctx:
     def touches(self, path: str, start: int, end: int | None = None) -> bool:
         end = end or start
         return any(a <= end and start <= b for a, b in self.changed.get(path, ()))
+
+    def affects(self, path: str, line: int) -> bool:
+        """On a changed line, or in a function where the change took protection away. Such a change may have no new line at all."""
+        return self.touches(path, line) or any(a <= line <= b for a, b in self.unguarded.get(path, ()))
 
     def rel(self, path: str) -> str:
         p = Path(path)

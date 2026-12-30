@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import re
+import subprocess
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from .common import Ctx
 C_EXT = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".ino")
 NOT_FIRMWARE = re.compile(r"(^|/)(tests?|unittests?|unit_tests?|mocks?|sim|simulator|sitl|host)(/|$)", re.I)
 MAX_FILES, MAX_SECONDS = 6000, 240
+NEAR_FILES = 700  # of a larger repository, read this many files around the change
 
 # ---- names ------------------------------------------------------------------------------------
 
@@ -30,6 +32,15 @@ REGISTER = re.compile(r"(irq|isr|intc?|interrupt|vector|vim|exti|gic|vic).*(conn
                       r"(connect|set|attach|register|request|install|create)\w*(irq|isr|interrupt|vector|exti|gic|vic)", re.I)
 CREATE = re.compile(r"^(xTaskCreate\w*|osThreadNew|k_thread_create|tx_thread_create|OSTaskCreate\w*|rt_thread_(create|init)|pthread_create)$")
 DECLARED_TASK = re.compile(r"\b(?:K_THREAD_DEFINE\s*\(\s*\w+\s*,[^,]+,\s*(\w+)|osThreadDef\s*\(\s*\w+\s*,\s*(\w+))")
+# Zephyr: who calls a function follows from the call or macro that it is handed to. Value: which arguments are functions.
+ZEPHYR_ISR = {"IRQ_CONNECT": (2,), "IRQ_DIRECT_CONNECT": (2,), "irq_connect_dynamic": (2,), "arch_irq_connect_dynamic": (2,), "ISR_DIRECT_DECLARE": (0,), "z_arm_nmi_set_handler": (0,),
+              "K_TIMER_DEFINE": (1, 2), "k_timer_init": (1, 2), "gpio_init_callback": (1,), "uart_irq_callback_set": (1,), "uart_irq_callback_user_data_set": (1,), "uart_callback_set": (1,)}
+ZEPHYR_WORK = {"k_work_init": (1,), "k_work_init_delayable": (1,), "K_WORK_DEFINE": (1,), "K_WORK_DELAYABLE_DEFINE": (1,)}
+ZEPHYR_CALL = re.compile(rf"\b({'|'.join([*ZEPHYR_ISR, *ZEPHYR_WORK])})\s*\(")
+ZEPHYR_FIELD = re.compile(r"\bdma_callback\s*=\s*&?(\w+)|struct\s+counter_(?:alarm|top)_cfg\s+\w+\s*=\s*\{[^}]*?\.callback\s*=\s*&?(\w+)|\b(?:alarm|top)_cfg\.callback\s*=\s*&?(\w+)")
+WORK_QUEUE = "the system work queue"
+API_TABLE = re.compile(r"(?:DEVICE_API\s*\([^)]*\)|\bstruct\s+\w*(?:_api|_ops|_driver)\s+\w+)\s*=\s*\{(.*?)\n\s*\}", re.S)
+DRIVER_DATA = re.compile(r"\bstruct\s+(\w+)\s*\*\s*(?:const\s+)?\w+\s*=\s*(?:\([^)]*\)\s*)?\w+->data\s*[;,]")
 PRAGMA_ISR = re.compile(r"#\s*pragma\s+(?:INTERRUPT\s*\(\s*(\w+)\s*,\s*(IRQ|FIQ)|vector\s*=)", re.I)
 
 LOCKS = {  # name -> (what it takes, True for take)
@@ -109,6 +120,8 @@ class Func:
     params: list[str]
     void: bool
     attr: str = ""
+    types: dict[str, str] = field(default_factory=dict)  # of the parameters that are pointers
+    end: int = 0
     body: list = field(default_factory=list)
     locals: dict[str, Var] = field(default_factory=dict)
     alias: dict[str, Arg] = field(default_factory=dict)
@@ -130,10 +143,14 @@ class FileModel:
     taken: set[str] = field(default_factory=set)
     tasks: set[str] = field(default_factory=set)
     isrs: dict[str, str] = field(default_factory=dict)
+    work: set[str] = field(default_factory=set)  # run by the system work queue
+    api: set[str] = field(default_factory=set)  # listed in a driver's table of functions
+    driver_data: set[str] = field(default_factory=set)  # structs that `dev->data` points at
+    zephyr: bool = False
 
 
-# Body items: ("acc", name, path, mode, line, detail) ("call", name, args, line) ("if", test, then, other)
-#             ("loop", test, body, endless) ("end",) ("scope", kind, body) ("asm", text, line)
+# Body items: ("acc", name, path, mode, line, detail) ("call", name, args, line) ("if", test, then, other, its text, line)
+#             ("loop", test, body, endless) ("end",) ("ret", line) ("init", local, line) ("scope", kind, body) ("asm", text, line)
 #             ("mask", taken, line) ("point", register text, arg, line)
 
 _parsers: dict[str, ts.Parser] = {}
@@ -281,7 +298,7 @@ class Reader:
             shown, value = " ".join(text(left).split()), bare(right)
             if op in ("&=", "|=") and IE_BITS.search(text(right)) and ("->" in shown or shown.isupper()):
                 items.append(("mask", op == "&=", line(n)))
-            if re.search(r"(->|\.)(M0AR|M1AR|CMAR|CM0AR|MAR|CDAR|SADDR|DADDR|SAR|DAR|NDTR)$", shown) or re.search(r"desc\w*.*(addr|buf|ptr)\w*$", shown, re.I):
+            if re.search(r"(->|\.)(M0AR|M1AR|CMAR|CM0AR|MAR|CDAR|SADDR|DADDR|SAR|DAR|NDTR|source_address|dest_address)$", shown) or re.search(r"desc\w*.*(addr|buf|ptr)\w*$", shown, re.I):
                 items.append(("point", shown, self.arg(right), line(n)))
             if shown == "SREG":
                 items.append(("mask", False, line(n)))
@@ -345,7 +362,7 @@ class Reader:
         elif t == "return_statement":
             for c in n.named_children:
                 self.expr(items, c)
-            items.append(("ret",))
+            items.append(("ret", line(n)))
         elif t == "compound_statement":
             kids = n.named_children
             guard = next((i for i, c in enumerate(kids) if c.type == "declaration" and GUARD.search(text(c.child_by_field_name("type")))), None)
@@ -360,7 +377,7 @@ class Reader:
             test = self.reads(n.child_by_field_name("condition"))
             if IN_ISR.search(cond := text(n.child_by_field_name("condition"))):
                 test.append(("isr?", -1 if re.match(r"\(\s*!|.*==\s*0", cond, re.S) else 1))
-            items.append(("if", test, self.one(n.child_by_field_name("consequence")), self.block(other.named_children) if other is not None else []))
+            items.append(("if", test, self.one(n.child_by_field_name("consequence")), self.block(other.named_children) if other is not None else [], cond, line(n)))
         elif t in ("while_statement", "do_statement", "for_statement", "for_range_loop"):
             cond = n.child_by_field_name("condition")
             if t == "for_statement":
@@ -409,6 +426,7 @@ class Reader:
                 value = d.child_by_field_name("value")
                 name, pointer, _, _ = declared(d.child_by_field_name("declarator"))
                 self.expr(items, value)
+                items.append(("init", name, line(d)))
                 if pointer and "static" not in text(n)[:8]:
                     a = self.arg(value)
                     if a.base and a.base != name:
@@ -423,6 +441,9 @@ def read_file(root: Path, path: str) -> FileModel:
         out.defines[m[1]] = m[2]
     for m in DECLARED_TASK.finditer(source):
         out.tasks.add(m[1] or m[2])
+    out.zephyr = "<zephyr/" in source
+    if out.zephyr:
+        zephyr_names(source, out)
     lines = source.split("\n")
     for m in PRAGMA_ISR.finditer(source):
         if m[1]:
@@ -474,6 +495,41 @@ def read_file(root: Path, path: str) -> FileModel:
     return out
 
 
+def arguments(source: str, start: int) -> list[str]:
+    """The arguments of a call whose opening bracket is just before `start`, also inside a macro."""
+    out, depth, at = [], 0, start
+    for i in range(start, min(start + 1500, len(source))):
+        c = source[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if not depth:
+                return [*out, source[at:i].strip()]
+            depth -= 1
+        elif c == "," and not depth:
+            out.append(source[at:i].strip())
+            at = i + 1
+    return []
+
+
+def zephyr_names(source: str, out: FileModel) -> None:
+    flat_source = re.sub(r"\\\n", " ", source)
+    for m in ZEPHYR_CALL.finditer(flat_source):
+        args = arguments(flat_source, m.end())
+        for n in ZEPHYR_ISR.get(m[1]) or ZEPHYR_WORK[m[1]]:
+            name = args[n].lstrip("&") if n < len(args) else ""
+            if re.fullmatch(r"[a-zA-Z_]\w*", name) and name != "NULL":
+                if m[1] in ZEPHYR_ISR:
+                    out.isrs[name] = "IRQ"
+                else:
+                    out.work.add(name)
+    for m in ZEPHYR_FIELD.finditer(flat_source):
+        out.isrs[m[1] or m[2] or m[3]] = "IRQ"
+    for m in API_TABLE.finditer(source):
+        out.api |= set(re.findall(r"\.\w+\s*=\s*&?(\w+)", m[1]))
+    out.driver_data = set(DRIVER_DATA.findall(source))
+
+
 def names(n: ts.Node, into: set[str]) -> None:
     todo = [n]
     while todo:
@@ -502,7 +558,12 @@ def function(n: ts.Node, path: str) -> Func | None:
     attr = ("FIQ" if "FIQ" in (m[1] or m[2] or "").upper() else "" if m[2] == "IRAM_ATTR" else "IRQ") if m else ""
     if m and (m[1] or "").upper() in ("SWI", "ABORT", "UNDEF"):
         attr = ""
-    return Func(name, path, line(n), bool(re.match(r"(.*\s)?static\b", head, re.S)), [] if params == [""] else params, void, attr)
+    types = {}
+    for p, pn in zip(ps, params, strict=True):
+        if pn and declared(p.child_by_field_name("declarator"))[1]:
+            typ = p.child_by_field_name("type")
+            types[pn] = text(typ.child_by_field_name("name")) if typ is not None and typ.type == "struct_specifier" else text(typ)
+    return Func(name, path, line(n), bool(re.match(r"(.*\s)?static\b", head, re.S)), [] if params == [""] else params, void, attr, types, n.end_point[0] + 1)
 
 
 def struct(n: ts.Node | None, path: str, out: FileModel) -> None:
@@ -544,6 +605,7 @@ class Program:
         cfg = ctx.config.get("firmware", {})
         self.cfg = cfg
         self.root = ctx.root
+        self.changed = set(ctx.changed)
         self.files: list[FileModel] = []
         self.partial = False
         self.locks = dict(LOCKS)
@@ -555,6 +617,9 @@ class Program:
         paths = sorted((str(p.relative_to(ctx.root)) for p in ctx.root.rglob("*") if p.suffix.lower() in C_EXT and p.is_file() and not p.is_symlink() and ".git" not in p.parts),
                        key=lambda p: (p not in ctx.changed, p))
         paths = [p for p in paths if (ctx.root / p).stat().st_size < (400_000 if p.endswith(".h") else 1_500_000) and (p in ctx.changed or not NOT_FIRMWARE.search(p))]
+        self.near = len(paths) > MAX_FILES
+        if self.near:
+            paths = around(ctx, paths)
         end = time.time() + MAX_SECONDS
         for i, p in enumerate(paths):
             if i >= MAX_FILES or time.time() > end:
@@ -564,7 +629,9 @@ class Program:
         self.link()
 
     def note(self) -> str | None:
-        return f"ok: read only {len(self.files)} source files, so something in the rest may be missed" if self.partial else None
+        if self.partial:
+            return f"ok: read only {len(self.files)} source files, so something in the rest may be missed"
+        return f"ok: large repository, so the {len(self.files)} source files closest to the change were read" if self.near else None
 
     # -- names to things
     def link(self) -> None:
@@ -575,6 +642,16 @@ class Program:
         self.types: dict[str, str] = {}
         self.defines: dict[str, str] = {}
         clash: set[str] = set()
+        where: dict[str, set[str]] = defaultdict(set)
+        for m in self.files:
+            for v in m.vars:
+                if not v.static and not v.extern:
+                    where[v.name].add(v.path)
+        for m in self.files:
+            for v in m.vars:  # separate programs in one repository may each have a `state`
+                if len(where[v.name]) > 1 and not v.extern and v.path.endswith((".c", ".cc", ".cpp", ".cxx")):
+                    v.static = True
+        self.driver_data = {t for m in self.files for t in m.driver_data}
         for m in self.files:
             for f in m.funcs:
                 self.funcs.setdefault(f.key, f)
@@ -599,6 +676,10 @@ class Program:
             self.structs.pop(k, None)
             if k[0] == "#":
                 self.defines.pop(k[1:], None)
+        for t in self.driver_data:
+            if t in self.structs and self.structs[t]:
+                at = next(iter(self.structs[t].values()))
+                self.vars[f"@{t}"] = Var(t, at.path, at.line, t, "")
         self.effect: dict[str, tuple[frozenset, frozenset]] = {}
         for _ in range(3):
             new = {k: self.net(f) for k, f in self.funcs.items()}
@@ -624,6 +705,9 @@ class Program:
     def where(self, f: Func, name: str, path: str) -> tuple[str, str, str]:
         """('global' | 'param' | 'local' | '', key, path), looking through simple local pointers."""
         for _ in range(3):
+            t = f.types.get(name) or (f.locals[name].type if name in f.locals and f.locals[name].pointer else "")
+            if path.startswith("->") and t in self.driver_data and f"@{t}" in self.vars:  # the state of a Zephyr device
+                return "global", f"@{t}", "." + path[2:]
             a = f.alias.get(name)
             if a is None:
                 break
@@ -739,7 +823,12 @@ class Program:
         self.calls: dict[str, list[tuple[str, int, frozenset, list[Arg]]]] = defaultdict(list)
         taken: set[str] = set()
         called: set[str] = set()
-        named = {n: k for m in self.files for n, k in m.isrs.items()}
+        own = {m.path: {f.name for f in m.funcs} for m in self.files}
+        named = {n: k for m in self.files for n, k in m.isrs.items() if n not in own[m.path]}
+        named_here = {(m.path, n): k for m in self.files for n, k in m.isrs.items()}
+        work = {(m.path, n) for m in self.files for n in m.work}
+        api = {(m.path, n) for m in self.files for n in m.api}
+        zephyr = {m.path for m in self.files if m.zephyr}
         tasks = {n for m in self.files for n in m.tasks}
 
         def hand_over(f: Func | None, name: str, args: list[Arg]) -> None:
@@ -770,16 +859,31 @@ class Program:
                     taken.update(g.key for g in self.by_name[it[1]])
             self.walk(f, f.body, frozenset(), seen)
         for f in self.funcs.values():
-            if f.name in named or f.attr or any(p.search(f.name) for p in patterns) or (not CORE_EXCEPTIONS.match(f.name) and (ISR_NAME.search(f.name) or (f.void and ISR_BARE.match(f.name)))):
-                self.isr[f.key] = "FIQ" if "FIQ" in (named.get(f.name), f.attr) or FIQ_NAME.search(f.name) else "IRQ"
+            here = named_here.get((f.path, f.name)) or (named.get(f.name) if not f.static else None)
+            if here or f.attr or any(p.search(f.name) for p in patterns) or (not CORE_EXCEPTIONS.match(f.name) and (ISR_NAME.search(f.name) or (f.void and ISR_BARE.match(f.name)))):
+                self.isr[f.key] = "FIQ" if "FIQ" in (here, f.attr) or FIQ_NAME.search(f.name) else "IRQ"
             elif f.name in tasks:
                 self.task[f.key] = f.name
-            elif any(p.search(f.name) for p in task_patterns) or f.name in ("main", "loop") or (f.key in taken and re.search(r"(task|thread)(_?(main|func|entry|loop|fn))?$", f.name, re.I)):
+            elif (f.path, f.name) in work:
+                self.task[f.key] = WORK_QUEUE
+            elif f.name == "main" and f.path in zephyr:
+                self.task[f.key] = "main"
+            elif (f.path, f.name) in api or (f.name.startswith("cmd_") and "shell" in f.types.values()) or any(p.search(f.name) for p in task_patterns) or f.name in ("main", "loop") or (f.key in taken and re.search(r"(task|thread)(_?(main|func|entry|loop|fn))?$", f.name, re.I)):
                 self.plain.add(f.key)
         self.task = {k: v for k, v in self.task.items() if k not in self.isr}
         self.plain -= set(self.task) | set(self.isr)
         if not self.plain and not self.task:  # a library: its entry points are what nobody here calls
             self.plain = {f.key for f in self.funcs.values() if f.key not in called | taken | set(self.isr) and not CORE_EXCEPTIONS.match(f.name)}
+        elif self.near:  # callers may be outside of what was read: public functions of the change are entry points
+            known = set(self.reach(set(self.isr) | set(self.task) | self.plain))
+            quick = set(self.reach(set(self.isr)))
+            by: dict[str, set[str]] = defaultdict(set)  # name -> who calls it, also where several files define it
+            for f in self.funcs.values():
+                for it in flat(f.body):
+                    if it[0] == "call":
+                        by[it[1]].add(f.key)
+            known |= {f.key for f in self.funcs.values() if by[f.name] and by[f.name] <= quick}
+            self.plain |= {f.key for f in self.funcs.values() if f.path in self.changed and not f.static and f.key not in known | taken and not CORE_EXCEPTIONS.match(f.name)}
 
     def reach(self, start: set[str], startup: bool = False) -> dict[str, frozenset]:
         """Functions reachable from `start`, with the locks held on every way in."""
@@ -798,6 +902,15 @@ class Program:
                     entry[g] = new
                     todo.append(g)
         return entry
+
+    def callers_of(self, key: str) -> list[tuple[str, int, frozenset]]:
+        """(caller, line, locks held there) for each direct call."""
+        if not hasattr(self, "_callers"):
+            self._callers = defaultdict(list)
+            for k, out in self.calls.items():
+                for g, ln, held, _ in out:
+                    self._callers[g].append((k, ln, held))
+        return self._callers[key]
 
     def before_loop(self, f: Func) -> int:
         """In main and in tasks, what comes before the endless loop is set-up."""
@@ -897,6 +1010,34 @@ class Program:
             return calc(tree.body)
         except (SyntaxError, ValueError, ZeroDivisionError, RecursionError):
             return None
+
+
+def around(ctx: Ctx, paths: list[str]) -> list[str]:
+    """In a very large repository: the changed files, their folders, what they include, and who defines or calls the same functions."""
+    source = {p: (ctx.root / p).read_text("utf-8", "replace") for p in paths if p in ctx.changed}
+    folders = {p.rsplit("/", 1)[0] for p in source}
+    wanted = {i for t in source.values() for i in re.findall(r'^[ \t]*#[ \t]*include[ \t]+["<]([^">]+)[">]', t, re.M)}
+    included = [p for p in paths if p.endswith((".h", ".hpp", ".hh")) and any(p.endswith("/" + i) or p == i for i in wanted if i.split("/")[-1] == p.split("/")[-1])]
+    beside = [p for p in paths if p.rsplit("/", 1)[0] in folders]
+    public = {m[1] for t in source.values() for m in re.finditer(r"^(?!static\b)[a-zA-Z_][\w \t*]*?\b(\w+)\([^;{]*\)\s*\{", t, re.M)} - {"main"}
+    called = {n for t in source.values() for n in re.findall(r"\b([a-z]\w{5,})\s*\(", t)} - set(LOCKS) - public
+    called = {n for n in called if not re.match(r"k_|sys_(read|write)|LL_|HAL_|__|mem|str|print|shell_|sizeof|return|switch", n)}
+
+    def grep(pattern: str, kinds: tuple[str, ...]) -> list[str]:
+        r = subprocess.run(["grep", "-rlE", *(f"--include=*{k}" for k in kinds), pattern, "."], cwd=ctx.root, capture_output=True, timeout=120)
+        have = {x.removeprefix("./") for x in r.stdout.decode("utf-8", "replace").splitlines()}
+        return sorted(have & allowed, key=lambda p: (-max(_common(p, q) for q in source), p))
+
+    allowed = set(paths)
+    users = grep(rf"\b({'|'.join(sorted(public)[:200])})\b", (".c", ".cpp", ".h")) if public else []
+    makers = grep(rf"^[a-z][A-Za-z0-9_ *]*\b({'|'.join(sorted(called)[:300])})\(", (".c", ".cpp")) if called else []
+    out = dict.fromkeys([*source, *included, *beside[:NEAR_FILES // 2], *users[:NEAR_FILES // 4], *makers[:NEAR_FILES // 4]])
+    return list(out)[:NEAR_FILES]
+
+
+def _common(a: str, b: str) -> int:
+    x, y = a.split("/"), b.split("/")
+    return next((i for i, (p, q) in enumerate(zip(x, y, strict=False)) if p != q), min(len(x), len(y)))
 
 
 STARTUP = re.compile(r"(^|_)(init\w*|setup|configure|deinit)(_|$)|(?<=[a-z0-9])(Init|Setup|Configure|DeInit)(?![a-z])|^(Init|Setup)(?![a-z])")

@@ -168,6 +168,11 @@ def claim() -> Job | None:
     return None
 
 
+def _beat(job_id: int) -> None:
+    with session() as s:
+        s.execute(update(Job).where(Job.id == job_id).values(claimed_at=now()))
+
+
 def run_one(handlers: dict) -> bool:
     job = claim()
     if not job:
@@ -176,8 +181,7 @@ def run_one(handlers: dict) -> bool:
 
     def beat() -> None:
         while not stop.wait(60):
-            with session() as s:
-                s.execute(update(Job).where(Job.id == job.id).values(claimed_at=now()))
+            _try(_beat, job.id)  # a busy database must not end this thread, or another worker takes the job
     threading.Thread(target=beat, daemon=True).start()
     status, error, later, attempts = "done", "", now(), job.attempts
     mine = _job.set(job.id)
