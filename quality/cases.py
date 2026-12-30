@@ -46,7 +46,7 @@ def copy(base: Path, to: Path) -> Path:
 def changed(base: Path, head: Path, paths: list[str]) -> dict[str, list[list[int]]]:
     out = {}
     for p in paths:
-        r = subprocess.run(["git", "diff", "--no-index", "-U0", "--no-color", str(base / p) if (base / p).exists() else os.devnull, str(head / p)], capture_output=True, text=True)
+        r = subprocess.run(["git", "diff", "--no-index", "-U0", "--no-color", str(base / p) if (base / p).exists() else os.devnull, str(head / p)], capture_output=True, text=True, errors="replace")
         got = [[int(a), int(a) + int(n or 1) - 1] for a, n in re.findall(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", r.stdout, re.M) if n != "0"]
         if r.stdout:
             out[p] = got

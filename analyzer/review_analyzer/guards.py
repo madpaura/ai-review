@@ -26,7 +26,9 @@ def guards(ctx: Ctx):
         lines = text.split("\n")
         before = {}
         if ctx.base is not None and (ctx.base / path).is_file() and not (ctx.base / path).is_symlink():
-            before = {f.name: f for f in read_file(ctx.base, path).funcs}
+            were = read_file(ctx.base, path).funcs
+            both = [f.name for f in were]
+            before = {f.name: f for f in were if both.count(f.name) == 1}  # C++ may have several of one name
         old = (ctx.base / path).read_text("utf-8", "replace").split("\n") if before else []
         attributes(ctx, path, old, lines)
         directives(ctx, path, lines)
@@ -47,7 +49,7 @@ def guards(ctx: Ctx):
             casts(ctx, f, body)
             looks_inside(ctx, f)
             endless_wait(ctx, f, body)
-            released_twice(ctx, f)
+            released_twice(ctx, p, f)
             short_sum(ctx, f, body)
     return p.note()
 
@@ -113,7 +115,12 @@ def check_removed(ctx: Ctx, f: Func, body: list[str], was: Func, moved: set[str]
             continue  # a function checks it now
         if kind == "high" and re.search(rf"\b(?:for|while)\s*\([^{{}}]*(?<![\w>.]){v}\s*<", shown):
             continue  # a loop counts it up to a limit
+        came = re.findall(rf"(?<![\w>.]){v}\s*=\s*(?!=)(&?)", shown)
+        if kind == "null" and came and all(came):
+            continue  # it is an address now
         use = rf"(?<![\w>.]){v}\s*(?:->|\[)|\*\s*{v}(?!\w)" if kind == "null" else rf"\[[^\]\n]*(?<![\w>.]){v}(?!\w)[^\]\n]*\]|(?<![\w>.]){v}\s*-\s*\w|\bmem(?:cpy|set|move)\s*\([^;\n]*(?<![\w>.]){v}(?!\w)"
+        if kind == "low" and re.search(r"[!=]=\s*0$", test):
+            use = rf"(?<![\w>.]){v}\s*-\s*\w"  # zero is a fine index
         m = re.search(use, shown.split("{", 1)[-1]) if "{" in shown else None
         if not m:
             continue
@@ -156,6 +163,7 @@ def lock_removed(ctx: Ctx, p: Program, f: Func, was: Func) -> None:
 
 
 ATTRIBUTE = re.compile(r"\b(?:__aligned\s*\([^)]*\)|alignas\s*\([^)]*\)|__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)|volatile|__packed|__nocache(?:_noinit)?|__noinit|__dtcm\w*|__itcm\w*|_Atomic)(?=\W|$)")
+PLACES = re.compile(r"aligned(?:__)?\s*(?:\([^)]*\))?|section(?:__)?\s*\([^)]*\)|packed|noinit|persistent")
 
 
 def attributes(ctx: Ctx, path: str, old: list[str], new: list[str]) -> None:
@@ -165,7 +173,10 @@ def attributes(ctx: Ctx, path: str, old: list[str], new: list[str]) -> None:
     squeeze = lambda t: re.sub(r"\s+", "", ATTRIBUTE.sub("", t))  # noqa: E731
     gone = {squeeze(ln): ATTRIBUTE.findall(ln) for ln in set(old) - set(new) if ATTRIBUTE.search(ln) and re.search(r"\w\s*(?:\[[^\]]*\])*\s*(?:=.*)?[;,]?\s*$", ATTRIBUTE.sub("", ln))}
     for n, ln in enumerate(new, 1):
-        lost = [a for a in gone.get(squeeze(ln), ()) if a not in ATTRIBUTE.findall(ln)] if ctx.touches(path, n) else []
+        if not ctx.touches(path, n) or squeeze(ln) not in gone:
+            continue
+        around = " ".join(new[max(0, n - 2):n + 1])  # it may have moved to a line of its own
+        lost = [a for a in gone[squeeze(ln)] if a not in around and not (a.startswith("__attribute__") and all(x in around for x in PLACES.findall(a)))]
         if lost and len(squeeze(ln)) > 6:
             why = {"volatile": "The compiler may now keep the value in a register, so a change by an interrupt or the hardware is not seen."}.get(lost[0], "Hardware such as DMA may depend on it." if "align" in lost[0] else "Its place or layout in memory changes.")
             ctx.add(Finding("guards", "attribute-removed", "embedded", "medium", f"This change removes `{lost[0]}` from the declaration. {why}", path, n, fix="Put it back, or say in the code why it is not needed any more."))
@@ -181,12 +192,15 @@ def kept_after_free(ctx: Ctx, f: Func) -> None:
             x = m and next(g for g in m.groups() if g)
             if not x or "->" not in x and "." not in x or a.startswith("!") or "==" in a:
                 continue
+            own = f.locals.get(re.split(r"->|\.", x)[0])
+            if own is not None and not own.pointer and own.type and "->" not in x:
+                continue  # it ends with the function
             for c in flat(it[2]):
                 if not (c[0] == "call" and re.search(r"free", c[1], re.I) and c[2] and c[2][-1].text == x):
                     continue
                 arg = c[2][-1]
                 rest = [i for i in flat(f.body) if i[0] == "acc" and i[1] == arg.base and i[2] == arg.path and i[3] != "r"]
-                whole = any(k[1] != c[1] and re.search(r"free", k[1], re.I) and k[2] and k[2][-1].base == arg.base and not k[2][-1].path or k[1] == "memset" and k[2] and k[2][0].base == arg.base for k in calls)
+                whole = any(re.search(r"free", k[1], re.I) and k[2] and k[2][-1].base == arg.base and not k[2][-1].path or k[1] == "memset" and k[2] and k[2][0].base == arg.base for k in calls)
                 lost = any(s <= c[3] <= e for s, e in ctx.unchecked.get(f.path, ()))
                 if not rest and not whole and (lost or ctx.touches(f.path, c[3])):
                     ctx.add(Finding("guards", "pointer-kept-after-free", "memory", "high", f"`{x}` is freed but keeps its old value. The next `{a}` is true, so it is used or freed again.", f.path, c[3], always=True,
@@ -197,6 +211,9 @@ def maybe_unset(ctx: Ctx, f: Func) -> None:
     """A local without a first value that only one side of an `if` sets, and that is read right after it."""
     plain = {n for n, v in f.locals.items() if not v.init and v.dims is None and not re.search(r"struct|union", v.text)}
 
+    def mentions(items: list) -> set[str]:
+        return {it[1] for it in flat(items) if it[0] in ("acc", "init")} | {it[1].base for it in flat(items) if it[0] == "addr"} | {a.base for it in flat(items) if it[0] == "call" for a in it[2]}
+
     def sets(items: list) -> set[str]:
         out = set()
         for it in flat(items):
@@ -205,23 +222,27 @@ def maybe_unset(ctx: Ctx, f: Func) -> None:
             elif it[0] == "addr":
                 out.add(it[1].base)
             elif it[0] == "call":
-                out |= {a.base for a in it[2] if a.addr}
+                out |= {a.base for a in it[2] if a.addr or it[1].isupper()}  # a macro can set what it is given
         return out
 
     def leaves(items: list) -> bool:
         return any(it[0] in ("ret", "end") or it[0] == "if" and it[3] and leaves(it[2]) and leaves(it[3]) or it[0] == "call" and re.search(r"assert|panic|fatal|unreachable|k_oops", it[1], re.I) for it in items)
 
-    def walk(items: list) -> None:
-        known: set[str] = set()
+    def walk(items: list, seen: set[str]) -> None:
+        known = set(seen)  # set or used before, so this `if` only changes it
         maybe: dict[str, tuple[int, str]] = {}
         for it in items:
             if it[0] == "if" and len(it) > 4:
+                first = re.split(r"&&|\|\|", it[4])[0]
+                for x in [x for x in maybe if x in mentions(it[1]) and not re.search(rf"\b{x}\b", first)]:
+                    known.add(x); del maybe[x]  # what stands before it in the condition may guard it
+                known |= sets(it[1])
                 for x in [x for x in maybe if any(i[0] == "acc" and i[1] == x for i in it[1])]:
                     say(x, maybe.pop(x), next(i[4] for i in it[1] if i[0] == "acc" and i[1] == x))
                 one, two = sets(it[2]), sets(it[3])
                 gone, gone2 = leaves(it[2]), bool(it[3]) and leaves(it[3])
                 for x in (one ^ two) & plain - known:
-                    if not gone and not gone2 and x not in maybe:
+                    if not gone and not gone2 and x not in maybe and "#" not in it[4]:
                         maybe[x] = (it[5], it[4])
                     else:
                         known.add(x)
@@ -242,24 +263,28 @@ def maybe_unset(ctx: Ctx, f: Func) -> None:
                 known |= sets([it])
                 for x in known & set(maybe):
                     del maybe[x]
+        seen = set(seen)
         for it in items:
             if it[0] == "if":
-                walk(it[2]); walk(it[3])
+                seen |= mentions(it[1])
+                walk(it[2], seen); walk(it[3], seen)
             elif it[0] in ("loop", "scope"):
-                walk(it[2])
+                walk(it[2], seen)
+            seen |= mentions([it])
 
     def say(x: str, at: tuple[int, str], ln: int) -> None:
         if ctx.touches(f.path, at[0], ln) or ctx.touches(f.path, f.locals[x].line):
             ctx.add(Finding("guards", "maybe-unset", "memory", "medium", f"`{x}` gets a value only when `{at[1].strip('() ')[:80]}` holds (line {at[0]}). Otherwise this reads whatever was on the stack.", f.path, ln, always=True,
                             fix=f"Give `{x}` a value where it is declared, or add the missing `else`."))
 
-    walk(f.body)
+    walk(f.body, set())
 
 
 def casts(ctx: Ctx, f: Func, body: list[str]) -> None:
     for n, ln in enumerate(body, f.line):
         if not ctx.touches(f.path, n):
             continue
+        ln = re.sub(r"\b(?:un)?signed\s+(?=(?:char|short|int|long)\b)", "", ln)
         if m := re.search(r"\*\s*\(\s*(?:const\s+)?(?:unsigned\s+)?(?:char|uint8_t|int8_t)\s*\*\s*\)\s*&\s*(\w+)\s*(?:\+=|-=|\+\+|=)", ln):
             v = f.locals.get(m[1])
             if m[1] in f.types or v is not None and v.pointer:
@@ -288,6 +313,9 @@ def looks_inside(ctx: Ctx, f: Func) -> None:
 
 
 def endless_wait(ctx: Ctx, f: Func, body: list[str]) -> None:
+    if re.search(r"(^|/)tests?/", f.path):
+        return
+
     def loops(items):
         for it in items:
             if it[0] == "loop":
@@ -321,7 +349,7 @@ def unknown_names(ctx: Ctx, p: Program, path: str, lines: list[str]) -> None:
     for f in p.funcs.values():
         if f.path == path:
             for it in flat(f.body):
-                if it[0] == "call" and len(it[1]) > 6 and it[1].islower() and ctx.touches(path, it[3]) and it[1] not in f.locals and it[1] not in f.params:
+                if it[0] == "call" and len(it[1]) > 6 and it[1].islower() and not it[1].startswith("__") and ctx.touches(path, it[3]) and it[1] not in f.locals and it[1] not in f.params:
                     calls.setdefault(it[1], it[3])
     if not calls or len(calls) > 200:
         return
@@ -338,10 +366,13 @@ def unknown_names(ctx: Ctx, p: Program, path: str, lines: list[str]) -> None:
                 ctx.add(Finding("guards", "unknown-function", "build", "high", f"`{name}` is not defined or declared anywhere in this repository. `{best[0]}` is.", path, ln, fix=f"Check the name. It was probably meant to be `{best[0]}`."))
 
 
-def released_twice(ctx: Ctx, f: Func) -> None:
+def released_twice(ctx: Ctx, p: Program, f: Func) -> None:
     """A second unlock on a straight path, with no lock in between."""
-    pairs = {b: a for a, b in pairs_in({it[1] for it in flat(f.body) if it[0] == "call"}).items() if not a.startswith(("k_sem", "xSemaphore", "osSem", "irq_lock"))}
+    pairs = {b: a for a, b in pairs_in({it[1] for it in flat(f.body) if it[0] == "call"}).items() if not a.startswith(("k_sem", "osSem", "irq_lock", "__disable_irq", "rt_hw_", "cli", "noInterrupts"))}
+    if "xSemaphoreGive" in pairs and not any(re.match(r"xSemaphoreCreateMutex", it[1]) for g in p.funcs.values() for it in flat(g.body) if it[0] == "call"):
+        del pairs["xSemaphoreGive"]  # a semaphore may be given more often than taken
 
+    perhaps: set[tuple[str, str]] = set()  # released in one branch only
     taken: set[tuple[str, str]] = set()  # an unlock before the first lock belongs to something else, such as a watchdog
 
     def walk(items: list, free: dict[tuple[str, str], int]) -> dict:
@@ -349,6 +380,8 @@ def released_twice(ctx: Ctx, f: Func) -> None:
             if it[0] == "call":
                 for b, a in pairs.items():
                     key = (b, lock_key(it))
+                    if it[1] in (a, b):
+                        perhaps.discard(key)
                     if it[1] == a:
                         taken.add(key)
                         free = {k: v for k, v in free.items() if k != key}
@@ -358,9 +391,12 @@ def released_twice(ctx: Ctx, f: Func) -> None:
                                             fix=f"Take the lock again with `{a}` before this, or remove one of the two."))
                         free = {**free, key: it[3]} if key in taken else free
             elif it[0] == "if":
-                one, two = walk(it[2], dict(free)), walk(it[3], dict(free))
+                sure = {k: v for k, v in free.items() if k not in perhaps}  # two conditions may exclude each other
+                one, two = walk(it[2], dict(sure)), walk(it[3], dict(sure))
                 stop, stop2 = quits(it[2]), bool(it[3]) and quits(it[3])
-                free = two if stop else one if stop2 else {k: v for k, v in one.items() if k in two}
+                free = two if stop else one if stop2 else {k: v for k, v in {**one, **two}.items() if k in one and k in two or k not in free}
+                if not stop and not stop2:
+                    perhaps.update(free.keys() - (one.keys() & two.keys()))
             elif it[0] in ("loop", "scope"):
                 inside = walk(it[2], dict(free))
                 free = {k: v for k, v in free.items() if k in inside}
@@ -377,7 +413,7 @@ def quits(items: list) -> bool:
 def short_sum(ctx: Ctx, f: Func, body: list[str]) -> None:
     small = {n: v.type for n, v in f.locals.items() if not v.pointer and v.dims is None and v.type in ("uint16_t", "uint8_t", "u16_t", "unsigned short")}
     for n, ln in enumerate(body, f.line):
-        m = re.search(r"\b(\w+)\s*=\s*(?:sys_(?:le|be)16_to_cpu|sys_get_(?:le|be)16|ntohs|net_buf(?:_simple)?_pull_(?:le|be)16)\s*\([^;]*\)\s*\+\s*[^;]+;", ln)
+        m = re.search(r"\b(\w+)\s*=\s*(?:sys_(?:le|be)16_to_cpu|sys_get_(?:le|be)16|(?:lwip_)?ntohs|[lb]e16toh|__REV16|__builtin_bswap16|net_buf(?:_simple)?_pull_(?:le|be)16)\s*\([^;]*\)\s*\+\s*[^;]+;", ln)
         if m and m[1] in small and ctx.touches(f.path, n):
             ctx.add(Finding("guards", "length-sum-overflow", "security", "high", f"The 16-bit length comes from outside, and the sum does not fit into `{m[1]}` ({small[m[1]]}) when it is near 65535. A wrapped, small length passes the checks after it.", f.path, n,
                             fix="Add in a wider type, or check for overflow and drop the packet."))

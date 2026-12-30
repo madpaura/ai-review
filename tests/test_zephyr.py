@@ -173,3 +173,49 @@ def test_each_zephyr_thread_has_its_own_stack(tmp_path):
 def test_every_own_semgrep_rule_has_its_own_name():  # test_flow.py runs them
     ids = [x for f in ("c.yml", "security.yml") for x in re.findall(r"^\s*- id: (\S+)", (RULES / f).read_text(), re.M)]
     assert len(ids) == len(set(ids)) and {"workflow-script-injection", "c-tls-peer-not-verified"} <= set(ids)
+
+
+# ---- projects without Zephyr. What lwIP, FreeRTOS and two bare metal firmwares showed. ----------------------------
+
+@pytest.mark.parametrize("line,rules", [
+    ("int v; FETCH(s, v); if (v < 0) { v = 0; } use(v);", []),
+    ("int v; if ((v = n) > 7) { v = 7; } use(v);", []),
+    ("int v, ok = 0; if (n) { v = go(); ok = 1; } if (!ok || v != 0) { return; }", []),
+    ("uint8_t v; get((unsigned char *)&v);", []),
+    ("uint16_t v; v = lwip_ntohs(s->id) + sizeof(*s);", ["length-sum-overflow"]),
+    ("uint8_t v; get((unsigned int *)&v);", ["pointer-to-smaller-variable"]),
+    ("if (s->p != NULL) { free(s->p); } free(s);", []),
+    ("struct s v = load(); if (v.p != NULL) { free(v.p); }", []),
+    ("tx_mutex_get(&m, TX_WAIT_FOREVER); if (n) { tx_mutex_put(&m); } tx_mutex_put(&m);", ["released-twice"]),
+    ("tx_mutex_get(&m, TX_WAIT_FOREVER); if (n) { tx_mutex_put(&m); } if (!n) { tx_mutex_put(&m); }", []),
+    ("tx_mutex_get(&m, TX_WAIT_FOREVER); tx_mutex_put(&m); if (n) { tx_mutex_get(&m, TX_WAIT_FOREVER); } tx_mutex_put(&m);", []),
+    ("xSemaphoreTake(slots, 0); xSemaphoreGive(slots); xSemaphoreGive(slots);", []),
+])
+def test_slips_without_zephyr(check, line, rules):
+    assert check(guards, f"struct s {{ char *p; int id; }};\nvoid f(struct s *s, char **d, int n)\n{{\n{line}\n}}\n").rules == rules
+
+
+def test_an_attribute_that_only_moved(check):
+    assert check(guards, "__aligned(32)\nstatic uint8_t dma_buf[8];\nstatic int spare_pin;\n", "__aligned(32) static uint8_t dma_buf[8];\n__attribute__((unused)) static int spare_pin;\n").rules == []
+
+
+def test_branches_of_the_preprocessor_exclude_each_other(check):
+    code = "void f(struct s *p) {{\n#if A\nvPortFree(p);\n{}\nif (p->fixed == 0) {{ vPortFree(p); }}\n#endif\n}}\n"
+    assert check(heap_paths, code.format("#else")).rules == []
+    assert check(heap_paths, code.format("")).rules == ["use-after-free"]
+
+
+@pytest.mark.parametrize("call,rules", [
+    ("tx_queue_send(&q, &v, TX_WAIT_FOREVER)", ["isr-blocking-call"]), ("tx_queue_send(&q, &v, TX_NO_WAIT)", []),
+    ("rt_sem_take(s, RT_WAITING_FOREVER)", ["isr-blocking-call"]), ("rt_event_recv(e, 1, 0, 0, &v)", []),
+    ("osMessageQueuePut(q, &v, 0, osWaitForever)", ["isr-blocking-call"]), ("xQueueReceive(q, &v, (TickType_t) 0)", []),
+])
+def test_waiting_in_an_interrupt_on_other_systems(check, call, rules):
+    assert check(call_context, f"void USART1_IRQHandler(void) {{ {call}; }}\n").rules == rules
+
+
+def test_bare_metal(check):
+    code = "static volatile uint32_t n;\nstatic uint32_t saved;\nvoid USART1_IRQHandler(void) { n++; }\nstatic void loop_forever(void) { for (;;) { n -= 1; } }\nint main(void) { init(); loop_forever(); for (;;) { } }\n"
+    assert check(data_races, code).rules == ["lost-update"]
+    held = "int f(int n) { uint32_t saved = __get_PRIMASK(); __disable_irq(); if (n) { return -1; } go(); __set_PRIMASK(saved); return 0; }\n"
+    assert check(call_context, held).rules == ["lock-not-released"]

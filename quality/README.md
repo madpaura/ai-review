@@ -7,6 +7,7 @@ git clone --depth 1 -b v4.3.0 https://github.com/zephyrproject-rtos/zephyr /tmp/
 docker build -t ai-review/analyzer analyzer && docker build -t ai-review/zephyr quality/zephyr
 .venv/bin/python quality/run.py /tmp/zephyr           # planted defects, about 12 minutes
 .venv/bin/python quality/run.py /tmp/zephyr races dma # only these groups
+.venv/bin/python quality/run.py other                 # other systems, needs no Zephyr source
 ```
 
 `run.py` always uses the checks as they are in your checkout. It fails when a defect is missed or when a correct look-alike gets a comment.
@@ -31,6 +32,14 @@ docker build -t ai-review/analyzer analyzer && docker build -t ai-review/zephyr 
 | The change as a whole | not measured | 8 of 8 | size, ticket, missing test, callers, complexity, conflict marker, format, vulnerable package (osv.dev is simulated) |
 
 The checks were improved until they found these, so this table shows that each feature works. It does not say how many unknown bugs a review finds.
+
+### Without Zephyr
+
+The checks look for general C mistakes, and know the function names of several systems. `quality/run.py other` plants the same ten defects in a small firmware for each of FreeRTOS, CMSIS-RTOS2 with ST's HAL, ThreadX, RT-Thread and bare metal. The first run found 40 of 49. The gaps were names of waiting calls in ThreadX, RT-Thread and CMSIS-RTOS2, a lock released twice through a branch, and two bare metal patterns. Now it finds 49 of 49. As above, the checks were improved until they did.
+
+Each new release of four projects was also reviewed as one change against the release before it: lwIP 2.2.0, the FreeRTOS kernel 10.4.1 with 120 demo files, and the HackRF and Ubertooth firmware. No check that depends on Zephyr said anything there. The new checks in `guards.py` and `heap.py` gave 37 comments of medium severity or higher, and 32 were wrong. After the fixes, the 5 right ones are left. Then newer releases of HackRF, Arduino's AVR core and sigrok's fx2lafw, which were not used for the fixes, gave one such comment. It was wrong and is fixed.
+
+Only for Zephyr: the stack of each thread and of interrupts, the data behind `dev->data`, and work queues.
 
 ### Real bugs
 
@@ -71,5 +80,6 @@ A person compares each comment with the title of the fix. The first review also 
 ## Files
 
 - `zephyr_cases.py`: the planted defects. Add one when a review misses something.
+- `other_cases.py`: the ones for other systems.
 - `cases.py`: applies them and scores the findings.
 - `lab.py`: a temporary ai-review installation with a simulated Git host.

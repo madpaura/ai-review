@@ -31,18 +31,37 @@ def heap_paths(ctx: Ctx):
     return p.note()
 
 
+def either(lines: list[str]) -> dict[int, dict[int, int]]:
+    """For each line inside `#if`: {line of the `#if`: which of its branches}."""
+    out, open_ = {}, []
+    for n, ln in enumerate(lines, 1):
+        if m := re.match(r"\s*#\s*(if|el|endif)", ln):
+            if m[1] == "if":
+                open_.append([n, 0])
+            elif open_ and m[1] == "el":
+                open_[-1][1] += 1
+            elif open_:
+                open_.pop()
+        if open_:
+            out[n] = {a: b for a, b in open_}
+    return out
+
+
 class Walk:
     """State of a pointer: ('new', line) not checked yet, ('ok', line) allocated and ours, ('null', line), ('freed', line). Absent: not known."""
 
     def __init__(self, ctx: Ctx, f: Func, pairs: dict[str, str]):
         self.ctx, self.f, self.pairs, self.frees = ctx, f, pairs, set(pairs.values())
         self.freed_at = [(it[2][0].text, it[3]) for it in flat(f.body) if it[0] == "call" and it[1] in self.frees and it[2]]
+        self.where = either((ctx.root / f.path).read_text("utf-8", "replace").split("\n")) if self.freed_at else {}
         self.said: set[tuple[str, int]] = set()
 
     def go(self) -> None:
         self.block(self.f.body, {})
 
-    def report(self, rule: str, severity: str, message: str, ln: int, fix: str) -> None:
+    def report(self, rule: str, severity: str, message: str, ln: int, fix: str, freed: int = 0) -> None:
+        if freed and any(self.where.get(ln, {}).get(k, v) != v for k, v in self.where.get(freed, {}).items()):
+            return  # `#if` and its `#else` are never both compiled
         lost = any(a <= ln <= b for a, b in self.ctx.unchecked.get(self.f.path, ()))
         if (lost or self.ctx.touches(self.f.path, ln)) and (rule, ln) not in self.said:
             self.said.add((rule, ln))
@@ -112,7 +131,7 @@ class Walk:
         if name in self.frees and args and args[-1].base and not args[-1].path and not args[-1].addr:
             x = args[-1].base
             if st.get(x, ("",))[0] == "freed":
-                self.report("double-free", "high", f"`{x}` is freed again here. It was already freed at line {st[x][1]}, so the heap is corrupted.", ln, "Free it once, and set the pointer to NULL after that.")
+                self.report("double-free", "high", f"`{x}` is freed again here. It was already freed at line {st[x][1]}, so the heap is corrupted.", ln, "Free it once, and set the pointer to NULL after that.", st[x][1])
             st[x] = ("freed", ln)
             return
         if name in self.pairs:
@@ -125,7 +144,7 @@ class Walk:
                 continue
             state, at = st[a.base]
             if state == "freed" and not a.addr:
-                self.report("use-after-free", "high", f"`{a.base}` was freed at line {at} and is used here.", ln, "Take what you need from it before it is freed.")
+                self.report("use-after-free", "high", f"`{a.base}` was freed at line {at} and is used here.", ln, "Take what you need from it before it is freed.", at)
                 del st[a.base]
             elif state == "new" and a is args[0] and FILLS.match(name):
                 self.unchecked(a.base, at, ln, st)
@@ -145,7 +164,7 @@ class Walk:
             if state == "new":
                 self.unchecked(x, at, ln, st)
             elif state == "freed":
-                self.report("use-after-free", "high", f"`{x}` was freed at line {at} and is read here.", ln, "Take what you need from it before it is freed.")
+                self.report("use-after-free", "high", f"`{x}` was freed at line {at} and is read here.", ln, "Take what you need from it before it is freed.", at)
                 del st[x]
         elif not test and not self.handed(items, i, x) and state != "freed":
             del st[x]  # stored or returned

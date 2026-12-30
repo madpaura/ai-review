@@ -3,6 +3,7 @@
     git clone --depth 1 -b v4.3.0 https://github.com/zephyrproject-rtos/zephyr /tmp/zephyr
     docker build -t ai-review/analyzer analyzer && docker build -t ai-review/zephyr quality/zephyr
     python quality/run.py /tmp/zephyr            # or: python quality/run.py /tmp/zephyr races dma
+    python quality/run.py other                  # small firmwares for FreeRTOS, CMSIS-RTOS2, ThreadX, RT-Thread and bare metal
 
 No model is used here: these are the checks that run without one. For the model, see quality/README.md.
 """
@@ -24,6 +25,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent / "tests")]
 os.environ |= {"AI_REVIEW_DATA_DIR": tempfile.mkdtemp(prefix="ai-review-quality-"), "AI_REVIEW_SECRET_KEY": "x", "AI_REVIEW_ADMIN_PASSWORD": "test-password", "AI_REVIEW_SECURE_COOKIES": "0"}
 
 import cases  # noqa: E402
+import other_cases  # noqa: E402
 from zephyr_cases import GROUPS  # noqa: E402
 
 from ai_review import pipeline, sandbox  # noqa: E402
@@ -43,6 +45,10 @@ def review(base: Path, work: Path, group: str, img: str) -> dict:
     g = GROUPS[group]
     started = time.time()
     (work / "in").mkdir(parents=True)
+    for path, text in g.get("before", {}).items():
+        base = work / "start"
+        (base / path).parent.mkdir(parents=True, exist_ok=True)
+        (base / path).write_text(text)
     cases.copy(base, work / "base")
     marks = cases.edit(cases.copy(base, work / "head"), g["steps"])
     cfg = ProjectSettings.model_validate({**{k: v for k, v in g.get("settings", {}).items() if k != "gate"}, "sandbox": {"image": img, "memory_mb": 4096}})
@@ -99,9 +105,11 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=2)
     a = ap.parse_args()
     img = image(a.image)
-    names = a.groups or list(GROUPS)
+    other = str(a.zephyr) == "other"
+    names = a.groups or list(other_cases.GROUPS if other else GROUPS)
+    GROUPS.update(other_cases.GROUPS)
     total = missed = 0
-    with tempfile.TemporaryDirectory(dir=a.zephyr.resolve().parent) as tmp, ThreadPoolExecutor(a.jobs) as ex:  # same disk, so that hard links work
+    with tempfile.TemporaryDirectory(dir=None if other else a.zephyr.resolve().parent) as tmp, ThreadPoolExecutor(a.jobs) as ex:  # same disk, so that hard links work
         for r in ex.map(lambda n: (whole if n == "whole" else review)(a.zephyr.resolve(), Path(tmp) / n.replace(" ", "-"), n, img), names):
             show(r)
             total += len(GROUPS[r["group"]]["want"])

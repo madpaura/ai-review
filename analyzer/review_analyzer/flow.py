@@ -9,19 +9,23 @@ from .races import program
 
 WAITING = re.compile(r"^(k_sleep|k_msleep|k_usleep|k_yield|k_thread_join|k_mutex_lock|k_condvar_wait|HAL_Delay|vTaskDelay|vTaskDelayUntil|xTaskDelayUntil|osDelay|osDelayUntil|osMutexAcquire|osMutexWait|"
                      r"delay_ms|sleep|usleep|nanosleep|pthread_mutex_lock|xSemaphoreTake|xSemaphoreTakeRecursive|xQueueReceive|xQueuePeek|xQueueSend|xQueueSendToBack|xQueueSendToFront|ulTaskNotifyTake|xTaskNotifyWait|"
-                     r"xEventGroupWaitBits|tx_thread_sleep|tx_mutex_get|rt_thread_mdelay|rt_thread_delay|rt_mutex_take|OSTimeDly|OSMutexPend)$")
-TIMED = re.compile(r"^(k_sem_take|k_msgq_(get|put)|k_fifo_get|k_lifo_get|k_queue_get|k_stack_pop|k_mbox_get|k_pipe_(read|write|get|put)|k_event_wait(_all)?|k_poll|k_heap_alloc|k_mem_slab_alloc|k_mutex_lock|osSemaphoreAcquire|osMessageQueueGet)$")
+                     r"xEventGroupWaitBits|tx_thread_sleep|tx_mutex_get|rt_thread_sleep|OSTimeDlyHMSM|OSSemPend|OSQPend|OSFlagPend|OSMboxPend|rt_thread_mdelay|rt_thread_delay|rt_mutex_take|OSTimeDly|OSMutexPend)$")
+TIMED = re.compile(r"^(k_sem_take|k_msgq_(get|put)|k_fifo_get|k_lifo_get|k_queue_get|k_stack_pop|k_mbox_get|k_pipe_(read|write|get|put)|k_event_wait(_all)?|k_poll|k_heap_alloc|k_mem_slab_alloc|k_mutex_lock)$|"
+                   r"^(os(MutexAcquire|MutexWait|SemaphoreAcquire|SemaphoreWait|MessageQueueGet|MessageQueuePut|MessageGet|MessagePut|EventFlagsWait|ThreadFlagsWait|MemoryPoolAlloc|SignalWait)|"
+                   r"xSemaphoreTake(Recursive)?|xQueue(Receive|Peek|Send|SendToBack|SendToFront)|ulTaskNotifyTake|xTaskNotifyWait|xEventGroupWaitBits|xStreamBuffer(Send|Receive)|xMessageBuffer(Send|Receive)|"
+                   r"tx_(mutex_get|semaphore_get|queue_(send|receive|front_send)|event_flags_get|byte_allocate|block_allocate)|"
+                   r"rt_(mutex_take|sem_take|mq_recv|mb_recv|mq_send_wait|mb_send_wait|mp_alloc))$")
 SLOW = re.compile(r"^(malloc|calloc|realloc|free|printf|puts|sprintf|snprintf)$")
-NO_WAIT = ("K_NO_WAIT", "0", "0U", "0u", "TX_NO_WAIT")
+NO_WAIT = re.compile(r"^(K_NO_WAIT|TX_NO_WAIT|RT_WAITING_NO|(\(\s*\w+\s*\)\s*)?0[uUlL]*|pdMS_TO_TICKS\(\s*0\s*\))$")
 
 
 def waits(it: tuple) -> bool:
     """Can this call put the caller to sleep?"""
     name, args = it[1], it[2]
     if TIMED.match(name):
-        return bool(args) and args[-1].text not in NO_WAIT
-    if name in ("xSemaphoreTake", "xQueueReceive", "xQueueSend", "xQueueSendToBack", "xQueueSendToFront", "osMutexAcquire", "osSemaphoreAcquire", "osMessageQueueGet", "tx_mutex_get"):
-        return bool(args) and args[-1].text not in NO_WAIT
+        return bool(args) and not NO_WAIT.match(args[-1].text)
+    if name == "rt_event_recv":  # the timeout is not its last argument
+        return len(args) > 3 and not NO_WAIT.match(args[3].text)
     return bool(WAITING.match(name))
 
 
@@ -85,12 +89,16 @@ def under_lock(ctx: Ctx, p: Program, f: Func) -> None:
 
 TAKE = {"k_mutex_lock": "k_mutex_unlock", "k_spin_lock": "k_spin_unlock", "irq_lock": "irq_unlock", "k_sched_lock": "k_sched_unlock", "taskENTER_CRITICAL": "taskEXIT_CRITICAL", "portENTER_CRITICAL": "portEXIT_CRITICAL",
         "vTaskSuspendAll": "xTaskResumeAll", "xSemaphoreTake": "xSemaphoreGive", "xSemaphoreTakeRecursive": "xSemaphoreGiveRecursive", "osMutexAcquire": "osMutexRelease", "k_sem_take": "k_sem_give",
-        "pthread_mutex_lock": "pthread_mutex_unlock", "tx_mutex_get": "tx_mutex_put", "__disable_irq": "__enable_irq", "spin_lock_irqsave": "spin_unlock_irqrestore", "rt_mutex_take": "rt_mutex_release", "OSMutexPend": "OSMutexPost"}
+        "pthread_mutex_lock": "pthread_mutex_unlock", "tx_mutex_get": "tx_mutex_put", "__disable_irq": "__enable_irq", "spin_lock_irqsave": "spin_unlock_irqrestore", "rt_mutex_take": "rt_mutex_release", "OSMutexPend": "OSMutexPost",
+        "osMutexWait": "osMutexRelease", "rt_hw_interrupt_disable": "rt_hw_interrupt_enable", "rt_enter_critical": "rt_exit_critical", "OS_ENTER_CRITICAL": "OS_EXIT_CRITICAL", "CPU_CRITICAL_ENTER": "CPU_CRITICAL_EXIT",
+        "noInterrupts": "interrupts", "cli": "sei"}
 
 
 def pairs_in(names: set[str]) -> dict[str, str]:
     """{take: give} for the locks these calls use."""
     pairs = {a: b for a, b in TAKE.items() if a in names and b in names}
+    if "__disable_irq" in names and "__enable_irq" not in names and "__set_PRIMASK" in names:
+        pairs["__disable_irq"] = "__set_PRIMASK"
     for n in names:  # wrappers of the project's own, such as net_context_lock and net_context_unlock
         m = re.fullmatch(r"(\w*?_?)(lock|acquire|enter_critical)(\w*)", n)
         if m and n not in pairs and not n.startswith(("k_", "irq_")):
@@ -116,7 +124,7 @@ def lock_key(it: tuple) -> str:
 
 
 def same(given: str, taken: str, take: str) -> bool:
-    return take in ("irq_lock", "taskENTER_CRITICAL", "portENTER_CRITICAL", "__disable_irq") or not given or not taken or given == taken
+    return take in ("irq_lock", "taskENTER_CRITICAL", "portENTER_CRITICAL", "__disable_irq", "rt_hw_interrupt_disable") or not given or not taken or given == taken
 
 
 def exits(items: list, a: str, b: str, key: str) -> list[tuple[int, int]]:

@@ -894,7 +894,8 @@ class Program:
             f = self.funcs[k]
             skip = self.before_loop(f) if startup else 0
             for g, ln, held, _ in self.calls[k]:
-                if ln < skip or (startup and STARTUP.search(self.funcs[g].name)):
+                stays = next((True for i in flat_loops(self.funcs[g].body) if i[3]), False)  # main ends in a function that never returns
+                if ln < skip and not stays or (startup and STARTUP.search(self.funcs[g].name)):
                     continue
                 now = entry[k] | held
                 new = now if g not in entry else entry[g] & now
