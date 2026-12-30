@@ -1,0 +1,132 @@
+/// Text helpers that agree with what the Python builder gets from `str.split`, `re` and `pathlib`.
+namespace graph
+
+/// The character at `at` and the bytes it takes. The input is always valid UTF-8: Python encodes it.
+priv fn char_at(s: [u8], at: u64) -> (u32, u64) {
+    let b = s[at].to_u32()
+    if b < 128 { return (b, 1) }
+    let x = (s[at + 1] & 0x3F).to_u32()
+    if b < 0xE0 { return (((b & 0x1F) << 6) | x, 2) }
+    let y = (s[at + 2] & 0x3F).to_u32()
+    if b < 0xF0 { return (((b & 0x0F) << 12) | (x << 6) | y, 3) }
+    (((b & 0x07) << 18) | (x << 12) | (y << 6) | (s[at + 3] & 0x3F).to_u32(), 4)
+}
+
+/// Where the character that ends before `end` starts.
+priv fn char_before(s: [u8], end: u64) -> u64 {
+    let at = end - 1
+    while at > 0 && (s[at] & 0xC0) == 0x80 { at -= 1 }
+    at
+}
+
+priv fn is_space(c: u32) -> bool {
+    if c < 128 { return c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) }
+    std.text.is_whitespace(std.text.Char(c))
+}
+
+/// `\w`
+priv fn is_word(c: u32) -> bool {
+    if c < 128 { return c == 95 || std.text.is_ascii_alnum(c.to_u8()) }
+    std.text.is_alphanumeric(std.text.Char(c))
+}
+
+priv fn starts_name(b: u8) -> bool { b == '_' || std.text.is_ascii_alpha(b) }
+
+/// The end of the first `limit` characters of `s[from..to]`.
+priv fn cut(s: [u8], from: u64, to: u64, limit: u64) -> u64 {
+    if to - from <= limit { return to }
+    let at = from
+    let n: u64 = 0
+    while at < to && n < limit {
+        at += 1
+        while at < to && (s[at] & 0xC0) == 0x80 { at += 1 }
+        n += 1
+    }
+    at
+}
+
+/// `" ".join(s.split())[:limit]`
+pub fn squeeze(s: [u8], limit: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let gap = false
+    while at < s.len() {
+        let (c, n) = char_at(s, at)
+        if is_space(c) {
+            gap = out.len() > 0
+        } else {
+            if gap { out.push_byte(' ') }
+            gap = false
+            out.push_bytes(s[at..at + n])
+        }
+        at += n
+    }
+    let end = cut(out, 0, out.len(), limit)
+    out.truncate(end)
+    out
+}
+
+/// The name at the end of a call's target: `([A-Za-z_]\w*)\s*$`. Empty if it does not end in one.
+pub fn last_name(s: [u8]) -> [u8] {
+    let end = s.len()
+    while end > 0 {
+        let at = char_before(s, end)
+        if !is_space(char_at(s, at).0) { break }
+        end = at
+    }
+    let from = end
+    let at = end
+    while at > 0 {
+        let p = char_before(s, at)
+        if !is_word(char_at(s, p).0) { break }
+        if starts_name(s[p]) { from = p }
+        at = p
+    }
+    s[from..end]
+}
+
+priv fn has_at(s: [u8], at: u64, what: [u8]) -> bool {
+    at + what.len() <= s.len() && std.bytes.eq(s[at..at + what.len()], what)
+}
+
+/// What an include or import names: `["<]([^">]+)[">]|(?:from|import)\s+([\w.]+)`, where dots become slashes.
+pub fn imports(s: [u8], mut out: Vec<std.bytes.Bytes>) {
+    let at: u64 = 0
+    while at < s.len() {
+        let b = s[at]
+        if b == '"' || b == '<' {
+            let end = at + 1
+            while end < s.len() && s[end] != '"' && s[end] != '>' { end += 1 }
+            if end < s.len() && end > at + 1 {
+                let r = std.bytes.Bytes.new()
+                r.push_bytes(s[at + 1..end])
+                out.push(move r)
+                at = end + 1
+                continue
+            }
+        }
+        let word: u64 = if has_at(s, at, b"from") { 4 } else if has_at(s, at, b"import") { 6 } else { 0 }
+        if word > 0 {
+            let from = at + word
+            while from < s.len() {
+                let (c, n) = char_at(s, from)
+                if !is_space(c) { break }
+                from += n
+            }
+            let end = from
+            while end < s.len() {
+                let (c, n) = char_at(s, end)
+                if c != 46 && !is_word(c) { break }
+                end += n
+            }
+            if from > at + word && end > from {
+                let r = std.bytes.Bytes.new()
+                for i in from..end { r.push_byte(if s[i] == '.' { '/' } else { s[i] }) }
+                out.push(move r)
+                at = end
+                continue
+            }
+        }
+        at += 1
+    }
+}

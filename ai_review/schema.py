@@ -59,6 +59,7 @@ class Features(Strict):
     since_last: bool = Field(True, description="After a push, the summary says what is fixed, what is new and what is still open since the last review.")
     describe: bool = Field(False, description="Write the description of a pull request below the author's own text, and replace a title that says nothing. On Bitbucket Data Center this needs a token with repository write.")
     noise: bool = Field(True, description="Suggest silencing rules that the team mostly dismisses. An administrator decides under Team preferences.")
+    blood_graph: bool = Field(False, description="Experimental: build the code graph with the program written in Blood, which gives the same graph in less time. The server must be built with BLOOD_GRAPH=on. If the program is missing or fails, Python builds the graph.")
 
 
 class Checks(Strict):

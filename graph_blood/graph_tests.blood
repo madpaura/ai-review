@@ -1,0 +1,58 @@
+namespace graph
+
+priv fn parsed(lang: u64, src: str) -> str needs { Sitter } {
+    let out = std.bytes.Bytes.new()
+    show_parsed(Grammar.open(lang).read(src), mut out)
+    out.to_str() ?? ""
+}
+
+test "C: functions behind pointers, structs with a body, macros, and calls" {
+    provide { Sitter } {
+        assert parsed(0, "#include \"a/b.h\"\nstatic int *f(T a) { return g(a) + g(a); }\n") ==
+            r##"{"imports":["a/b.h"],"symbols":[["function","f",2,2,"static int *f(T a)",17,59,["T","g"]]]}"##
+        assert parsed(0, "struct S { int x; };\nstruct S s;\n#define M(x) x\n").contains("\"type\",\"S\",1,1")
+    }
+}
+
+test "C++: the name after the last ::" {
+    provide { Sitter } { assert parsed(1, "int K::q() { return 1; }").contains("[\"function\",\"q\"") }
+}
+
+test "every grammar opens and reads an empty file" {
+    provide { Sitter } {
+        for l in 0..LANGUAGES { assert parsed(l, "") == r#"{"imports":[],"symbols":[]}"# }
+    }
+}
+
+test "text helpers agree with Python" {
+    assert squeeze("  a\n\t b\u{a0}c ", 400).to_str()? == "a b c"
+    assert squeeze("é é é", 3).to_str()? == "é é"
+    assert std.bytes.eq(last_name("a->b.run \n"), "run")
+    assert last_name("f(x)").len() == 0
+    let got: Vec<std.bytes.Bytes> = []
+    imports("from  a.b import c", mut got)
+    assert got.len() == 2 && got[0].to_str()? == "a/b" && got[1].to_str()? == "c"
+}
+
+test "paths agree with pathlib" {
+    assert tail("../x/y.h") == "y.h" && tail("a/.") == "a" && tail("..") == ".."
+    assert stem("a.b/c.tar.gz") == "a.b/c.tar" && stem("a/.c") == "a/.c"
+    assert shared("a/b/c.c", "a/b/d.c") == 2 && shared("ab/c", "a/c") == 0 && shared("a/b", "a/b") == 2
+}
+
+test "a call goes to the header's source file, not to a namesake" {
+    let ns = Nodes {
+        paths: ["a/x.c", "a/x.h", "b/x.c", "m.c", "c/x.c"], kind: "fcffcfcfc",
+        name: ["a/x.c", "go", "a/x.h", "b/x.c", "go", "m.c", "main", "c/x.c", "go"], path: [0, 0, 1, 2, 2, 3, 3, 4, 4],
+        refs: [[], [], [], [], [], ["a/x.h"], ["go"], [], []],
+    }
+    let b = link(ns)
+    let calls: Vec<(u32, u32)> = []
+    let r = std.bytes.Reader.new(b)
+    while r.remaining() > 0 {
+        let from = r.u32_le() ?? 0
+        let to = r.u32_le() ?? 0
+        if (r.u32_le() ?? 0) == 1 { calls.push((from, to)) }
+    }
+    assert calls == [(6, 1)]
+}

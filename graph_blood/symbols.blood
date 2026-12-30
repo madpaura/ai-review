@@ -1,0 +1,214 @@
+/// One source file to graph nodes. The same walk as `parse` in ai_review/knowledge/parse.py: change both together.
+namespace graph
+
+@derive(Copy)
+pub enum Kind { Function, Type, Macro }
+
+pub struct Symbol {
+    kind: Kind,
+    name: std.bytes.Bytes,
+    line: u32,
+    end_line: u32,
+    signature: std.bytes.Bytes,
+    /// The source text of the symbol, as byte offsets.
+    from: u64,
+    to: u64,
+    refs: Vec<std.bytes.Bytes>,
+}
+
+pub struct Parsed { symbols: Vec<Symbol>, imports: Vec<std.bytes.Bytes> }
+
+/// What a grammar's node type means here.
+@derive(Copy, Eq)
+priv enum Role { Other, Function, Type, NeedsBody, Macro, Variable, Call, Import, TypeName, Arrow, Name }
+
+priv fn role_of(name: str) -> Role {
+    match name {
+        "function_definition" | "function_declaration" | "method_definition" | "method_declaration" | "constructor_declaration" => .Function,
+        "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier" => .NeedsBody,
+        "class_definition" | "class_declaration" | "interface_declaration" | "enum_declaration" | "type_alias_declaration" | "type_spec" => .Type,
+        "preproc_function_def" => .Macro,
+        "variable_declarator" => .Variable,
+        "call_expression" | "call" | "method_invocation" | "object_creation_expression" | "new_expression" => .Call,
+        "preproc_include" | "import_statement" | "import_from_statement" | "import_declaration" => .Import,
+        "type_identifier" => .TypeName,
+        "arrow_function" | "function_expression" => .Arrow,
+        "identifier" | "field_identifier" | "qualified_identifier" | "destructor_name" => .Name,
+        _ => .Other,
+    }
+}
+
+/// A grammar, ready to use: its parser, and what each of its node types means.
+pub struct Grammar {
+    priv parser: ParserPtr,
+    priv roles: Vec<Role>,
+    priv name: u16,
+    priv declarator: u16,
+    priv body: u16,
+    priv value: u16,
+    priv function: u16,
+    priv constructor: u16,
+    priv kind: u16,
+}
+
+/// The languages by the number the Python side sends: C, C++, Python, JavaScript, TypeScript, TSX, Go, Java.
+pub const LANGUAGES: u64 = 8
+
+pub fn Grammar.open(n: u64) -> Grammar needs { Sitter } {
+    let l = match n {
+        0 => Sitter.lang_c(),
+        1 => Sitter.lang_cpp(),
+        2 => Sitter.lang_python(),
+        3 => Sitter.lang_javascript(),
+        4 => Sitter.lang_typescript(),
+        5 => Sitter.lang_tsx(),
+        6 => Sitter.lang_go(),
+        _ => Sitter.lang_java(),
+    }
+    let parser = Sitter.parser_new()
+    let ok = Sitter.set_language(parser, l)
+    assert ok
+    let roles: Vec<Role> = Vec.new()
+    for i in 0..Sitter.symbol_count(l) {
+        let name = Sitter.symbol_name(l, i.to_u16()).to_str() ?? ""
+        roles.push(role_of(name))
+    }
+    Grammar {
+        parser, roles,
+        name: field_of(l, "name"), declarator: field_of(l, "declarator"), body: field_of(l, "body"), value: field_of(l, "value"),
+        function: field_of(l, "function"), constructor: field_of(l, "constructor"), kind: field_of(l, "type"),
+    }
+}
+
+priv fn field_of(l: LangPtr, name: str) -> u16 needs { Sitter } { Sitter.field_id(l, name, name.len().to_u32()) }
+
+priv fn Grammar.role(g: Grammar, n: CNode) -> Role needs { Sitter } {
+    let s = Sitter.symbol(n).to_u64()
+    if s < g.roles.len() { g.roles[s] } else { .Other }
+}
+
+/// A child by its field, which some grammars do not have.
+priv fn child(n: CNode, field: u16) -> CNode needs { Sitter } {
+    if field == 0 { return CNode { a: 0, b: 0, c: 0, d: 0, id: 0, tree: 0 } }
+    Sitter.field(n, field)
+}
+
+priv fn text_of(src: [u8], n: CNode) -> [u8] needs { Sitter } { src[Sitter.start(n).to_u64()..Sitter.end(n).to_u64()] }
+
+priv fn owned(s: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_bytes(s)
+    b
+}
+
+/// The defined name. Empty for one that has none, such as an anonymous struct.
+priv fn Grammar.name_of(g: Grammar, src: [u8], n: CNode) -> std.bytes.Bytes needs { Sitter } {
+    let named = child(n, g.name)
+    if named.found() { return owned(text_of(src, named)) }
+    let d = child(n, g.declarator)
+    while d.found() {
+        // C: pointer_declarator > function_declarator > identifier
+        let inner = child(d, g.declarator)
+        if !inner.found() {
+            if g.role(d) != .Name { break }
+            let t = text_of(src, d)
+            let from: u64 = 0
+            let i: u64 = 0
+            while i + 1 < t.len() {
+                if t[i] == ':' && t[i + 1] == ':' {
+                    from = i + 2
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            return owned(t[from..t.len()])
+        }
+        d = inner
+    }
+    std.bytes.Bytes.new()
+}
+
+priv fn Grammar.target(g: Grammar, src: [u8], n: CNode) -> std.bytes.Bytes needs { Sitter } {
+    for f in [g.function, g.name, g.constructor, g.kind] {
+        let t = child(n, f)
+        if t.found() { return owned(last_name(text_of(src, t))) }
+    }
+    std.bytes.Bytes.new()
+}
+
+priv fn add_once(mut refs: Vec<std.bytes.Bytes>, move r: std.bytes.Bytes) {
+    for x in refs {
+        if std.bytes.eq(x, r) { return }
+    }
+    refs.push(move r)
+}
+
+priv const NOBODY: u64 = std.u64.MAX
+
+pub fn Grammar.read(g: Grammar, src: [u8]) -> Parsed needs { Sitter } {
+    let out = Parsed { symbols: [], imports: [] }
+    let .Some(tree) = Sitter.parse(g.parser, .None, src, src.len().to_u32()) else { return out }
+    let c = Sitter.walk(Sitter.root(tree))
+    let owners: Vec<u64> = []
+    let owner = NOBODY
+    while true {
+        let n = Sitter.here(c)
+        let inner = owner
+        let role = g.role(n)
+        match role {
+            .Function | .Type | .NeedsBody | .Macro | .Variable => {
+                let body = child(n, g.body)
+                let defines = role != .NeedsBody || body.found()
+                if role == .Variable {
+                    let value = child(n, g.value)
+                    defines = value.found() && g.role(value) == .Arrow
+                    if defines && !body.found() { body = child(value, g.body) }
+                }
+                let name = if defines { g.name_of(src, n) } else { std.bytes.Bytes.new() }
+                if name.len() > 0 {
+                    let from = Sitter.start(n).to_u64()
+                    let to = Sitter.end(n).to_u64()
+                    let head = if body.found() { Sitter.start(body).to_u64() } else { to }
+                    inner = out.symbols.len()
+                    out.symbols.push(Symbol {
+                        kind: match role { .Macro => .Macro, .Type | .NeedsBody => .Type, _ => .Function },
+                        name: move name,
+                        line: Sitter.start_point(n).row + 1,
+                        end_line: Sitter.end_point(n).row + 1,
+                        signature: squeeze(src[from..head], 400),
+                        from,
+                        to: cut(src, from, to, 6000),
+                        refs: [],
+                    })
+                }
+            }
+            .Call => if owner != NOBODY {
+                let r = g.target(src, n)
+                if r.len() > 0 { add_once(mut out.symbols[owner].refs, move r) }
+            }
+            .Import => imports(text_of(src, n), mut out.imports)
+            .TypeName => if owner != NOBODY && out.symbols[owner].kind is .Function {
+                add_once(mut out.symbols[owner].refs, owned(text_of(src, n)))
+            }
+            _ => {}
+        }
+        if Sitter.down(mut c) {
+            owners.push(owner)
+            owner = inner
+            continue
+        }
+        let more = Sitter.next(mut c)
+        while !more && owners.len() > 0 {
+            let _ = Sitter.up(mut c)
+            let last = owners.len() - 1
+            owner = owners[last]
+            owners.truncate(last)
+            more = Sitter.next(mut c)
+        }
+        if !more { break }
+    }
+    Sitter.walk_end(mut c)
+    Sitter.tree_delete(tree)
+    out
+}

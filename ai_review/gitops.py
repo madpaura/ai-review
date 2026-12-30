@@ -32,6 +32,36 @@ def git(args: list[str], cwd: Path | None = None, header: str = "", env: dict | 
     return p.stdout.decode("utf-8", "replace")
 
 
+class Blobs:
+    """Many files of one repository through one git process. A process for each file takes longer than parsing it."""
+
+    def __init__(self, repo: Path):
+        self.p = subprocess.Popen(["git", "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env={"PATH": os.environ["PATH"], "HOME": str(settings.data_dir), "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8"})
+
+    def __enter__(self) -> Blobs:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.p.kill()
+        self.p.communicate()
+
+    def read(self, blob: str) -> str:
+        try:
+            self.p.stdin.write(f"{blob}\n".encode())
+            self.p.stdin.flush()
+        except OSError:
+            raise GitError("git cat-file stopped") from None
+        head = self.p.stdout.readline().split()  # <id> blob <size>, or <id> missing
+        if len(head) != 3:
+            raise GitError(f"git cat-file has no {blob}")
+        size = int(head[2])
+        data = self.p.stdout.read(size + 1)  # and a line feed
+        if len(data) <= size:
+            raise GitError("git cat-file stopped")
+        return data[:-1].decode("utf-8", "replace")
+
+
 def mirror(project_id: int) -> Path:
     d = settings.data_dir / "repos" / f"{project_id}.git"
     if not d.exists():

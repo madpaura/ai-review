@@ -230,6 +230,15 @@ With personal access tokens, attachments can be downloaded from Confluence 7.13 
 
 The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. For each change it spreads out from the changed symbols over calls, types and includes, and combines that with word search. Choose its branch, such as `main` or `develop`, on the **Code graph** page. Pull requests into another branch are still compared with that branch.
 
+### The Blood graph builder
+
+The graph can also be built by a program written in [Blood](https://github.com/anomalyco/blood), under `graph_blood/`. It gives the same files, symbols and links as the Python code and takes less time. Python stays the default. To switch:
+
+1. Set `BLOOD_GRAPH=on` in `.env` and run `docker compose up -d --build`. The build downloads the Blood 0.0.27 compiler and the tree-sitter sources from GitHub and PyPI, and checks each against its SHA-256.
+2. Turn on **Build the code graph with Blood** under **Settings, Optional features**, for a project or a group.
+
+The job log of a code graph build says which one built it. Blood is an early pre-alpha language, so if its program is missing, stops, or takes more than two minutes for one answer, the log says so and Python builds the graph. The program gets source text and nothing else: no tokens, no environment, and its package may only use standard input and output. The C code of tree-sitter in it is the same code that the Python builder runs.
+
 ## Jobs
 
 Reviews, wiki builds, Confluence and Jira reads and code graph builds run as jobs. Each shows its status, a progress bar and a live log where you started it, and all of them are listed under **Activity** for a project, a group or everything. A job can be cancelled, and a failed or cancelled one run again. A wiki build or a read of Confluence or Jira can also be paused and goes on where it stopped. A job stops after the step it is in, such as one answer of the model, so this can take a moment. Failed jobs are tried up to three times, except for answers to comments. Logs are kept for 30 days.
@@ -259,6 +268,16 @@ Reviews, wiki builds, Confluence and Jira reads and code graph builds run as job
 | `ai_review/providers/` | the Git hosts |
 | `ai_review/api.py`, `ai_review/web/` | webhooks, API and dashboard |
 | `analyzer/` | the review container |
+| `graph_blood/` | the optional graph builder in Blood. It follows `parse.py` and `link` in `graph.py`, so change them together |
 | `tests/fakes.py` | simulated hosts and model |
 
 Tables are created at first start, and `db.init()` adds the columns that came later. There is no migration tool, so a new column needs a line there.
+
+To work on the Blood program, install Blood 0.0.27 and Clang 16 or later, then:
+
+```bash
+cd graph_blood && python3 fetch.py && blood test && blood lint
+blood build graph.main -o ~/.local/bin/ai-review-graph   # on PATH, so that tests/test_graph_builder.py compares it with Python
+```
+
+When you update a `tree-sitter` package in Python, update `graph_blood/sources.txt` too, or the two may read some code differently.

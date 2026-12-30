@@ -54,10 +54,10 @@ def index_project(project_id: int) -> dict:
         jobs.checkpoint()
         repo, _, sha = gitops.fetch(project_id, host, branch=branch)
         jobs.note(f"Fetched {branch} at {sha[:10]}.")
-        got = kg.index(project_id, repo, sha)
+        got = kg.index(project_id, repo, sha, blood=cfg.features.blood_graph)
         with session() as s:
             s.get(Project, project_id).graph_branch = branch
-    jobs.note(", ".join(f"{v} {k}" for k, v in got.items() if isinstance(v, int)) + ".")
+    jobs.note(", ".join(f"{v} {k}" for k, v in got.items() if isinstance(v, int)) + f". Built with {got['builder']}.")
     return got
 
 
@@ -141,10 +141,10 @@ class Reviewer:
             with session() as s:
                 was, home = s.execute(select(Project.graph_sha, Project.graph_branch).where(Project.id == pid)).one()
             home = self.cfg.branch or home
-            kg.index(pid, repo, tip, quiet=True)
+            kg.index(pid, repo, tip, quiet=True, blood=self.cfg.features.blood_graph)
             graph = kg.Graph(pid)
             if was and home and home != self.pr.base_ref:  # the project's graph stays on its own branch
-                kg.index(pid, repo, was, quiet=True)
+                kg.index(pid, repo, was, quiet=True, blood=self.cfg.features.blood_graph)
         self.head, self.base = self.work / "head", self.work / "base"
         gitops.export(repo, head_sha, self.head)
         gitops.export(repo, self.base_sha, self.base)

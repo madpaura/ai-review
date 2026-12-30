@@ -1,0 +1,51 @@
+/// The part of tree-sitter's C interface that the graph needs. It is the library and the grammars the Python builder uses.
+namespace graph
+
+@derive(Copy) @repr(transparent) pub struct LangPtr { priv raw: u64 }
+@derive(Copy) @repr(transparent) pub struct ParserPtr { priv raw: u64 }
+@derive(Copy) @repr(transparent) pub struct TreePtr { priv raw: u64 }
+
+/// `TSNode`. The pointers are never followed here, only handed back to C.
+@repr(C) @derive(Copy)
+pub struct CNode { a: u32, b: u32, c: u32, d: u32, id: u64, tree: u64 }
+
+/// `TSTreeCursor`
+@repr(C) @derive(Copy)
+pub struct CCursor { tree: u64, id: u64, a: u32, b: u32, c: u32 }
+
+/// `TSPoint`
+@repr(C) @derive(Copy)
+pub struct CPoint { row: u32, column: u32 }
+
+pub extern service Sitter {
+    fn lang_c() -> LangPtr = "tree_sitter_c"
+    fn lang_cpp() -> LangPtr = "tree_sitter_cpp"
+    fn lang_python() -> LangPtr = "tree_sitter_python"
+    fn lang_javascript() -> LangPtr = "tree_sitter_javascript"
+    fn lang_typescript() -> LangPtr = "tree_sitter_typescript"
+    fn lang_tsx() -> LangPtr = "tree_sitter_tsx"
+    fn lang_go() -> LangPtr = "tree_sitter_go"
+    fn lang_java() -> LangPtr = "tree_sitter_java"
+    fn symbol_count(l: LangPtr) -> u32 = "ts_language_symbol_count"
+    fn symbol_name(l: LangPtr, id: u16) -> std.ffi.CStr = "ts_language_symbol_name"
+    fn field_id(l: LangPtr, @ptr name: [u8], len: u32) -> u16 = "ts_language_field_id_for_name"
+    fn parser_new() -> ParserPtr = "ts_parser_new"
+    fn set_language(p: ParserPtr, l: LangPtr) -> bool = "ts_parser_set_language"
+    fn parse(p: ParserPtr, old: Option<TreePtr>, @ptr src: [u8], len: u32) -> Option<TreePtr> = "ts_parser_parse_string"
+    fn tree_delete(t: TreePtr) = "ts_tree_delete"
+    fn root(t: TreePtr) -> CNode = "ts_tree_root_node"
+    fn symbol(move n: CNode) -> u16 = "ts_node_symbol"
+    fn start(move n: CNode) -> u32 = "ts_node_start_byte"
+    fn end(move n: CNode) -> u32 = "ts_node_end_byte"
+    fn start_point(move n: CNode) -> CPoint = "ts_node_start_point"
+    fn end_point(move n: CNode) -> CPoint = "ts_node_end_point"
+    fn field(move n: CNode, id: u16) -> CNode = "ts_node_child_by_field_id"
+    fn walk(move n: CNode) -> CCursor = "ts_tree_cursor_new"
+    fn walk_end(mut c: CCursor) = "ts_tree_cursor_delete"
+    fn here(c: CCursor) -> CNode = "ts_tree_cursor_current_node"
+    fn down(mut c: CCursor) -> bool = "ts_tree_cursor_goto_first_child"
+    fn next(mut c: CCursor) -> bool = "ts_tree_cursor_goto_next_sibling"
+    fn up(mut c: CCursor) -> bool = "ts_tree_cursor_goto_parent"
+}
+
+pub fn CNode.found(n: CNode) -> bool { n.id != 0 }

@@ -1,5 +1,6 @@
 """Picking in the Confluence and Jira trees, clearing, pictures, and steering jobs. No container needed."""
 import re
+import shutil
 import threading
 import time
 
@@ -313,6 +314,19 @@ def test_the_graph_is_built_from_the_chosen_branch(w):
     if r.status_code == 200:
         drain()
         assert "gone" in w.c.get(f"{w.url}/graph").json()["job"]["error"]
+
+
+def test_the_graph_builder_is_a_setting(w):
+    def built():
+        w.c.put(f"{w.url}/branch", json={"branch": ""}); drain()
+        with session() as s:
+            return s.scalars(select(JobLog.text).where(JobLog.text.contains("Built with")).order_by(JobLog.id.desc())).first(), w.c.get(f"{w.url}/graph").json()
+    line, before = built()
+    assert line.endswith("Built with Python.")
+    assert w.c.patch(w.url, json={"settings": {"features": {"blood_graph": True}}}).status_code == 200
+    line, after = built()
+    assert line.endswith("Built with Blood." if shutil.which("ai-review-graph") else "Built with Python.")
+    assert (after["nodes"], after["edges"]) == (before["nodes"], before["edges"]) and after["job"]["state"] == "done"
 
 
 def test_attachments_never_take_the_token_elsewhere(monkeypatch):
