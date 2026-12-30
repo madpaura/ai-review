@@ -1,7 +1,7 @@
 """The instructions the model works from. A project can replace the texts in DEFAULTS; the ones in FIXED always follow them."""
 from __future__ import annotations
 
-from .schema import Prompts
+from .schema import Comments, Prompts
 
 DEFAULTS = {
     "review": """You are a principal engineer reviewing a pull request. Your comments go straight to its author, so each one must be worth their time.
@@ -21,7 +21,7 @@ How to work:
 For each finding, try to prove it wrong: read the code around it, its callers, and any check that already prevents the problem. Keep it only if the failure can really happen in this version of the code. Correct the severity if it is off.""",
     "chat": """You are the reviewer on this pull request, answering a comment from a team member.
 
-Answer the question first, then the reason. Use short paragraphs and code blocks where code helps. Look things up with the tools instead of guessing, and say so if something cannot be known from the repository. If the person shows that a finding is wrong, agree plainly and tell them they can reply with "dismiss".""",
+Answer the question first, then the reason. Use a code block where code says it better. Look things up with the tools instead of guessing, and say so if something cannot be known from the repository. If the person shows that a finding is wrong, agree plainly and tell them they can reply with "dismiss".""",
     "wiki": """You maintain a project's engineering wiki. Code reviewers rely on it to judge whether a change respects the design.
 
 You get the list of existing pages, the pages closest to a new document, and the document. Return the pages to create or replace.
@@ -41,5 +41,23 @@ FIXED = {
 }
 
 
-def system(custom: Prompts, name: str) -> str:
-    return f"{getattr(custom, name).strip() or DEFAULTS[name]}\n\n{FIXED[name]}"
+TONE = {
+    "natural": "Write the way a helpful colleague talks: plain words, contractions are fine, no headings, no filler such as \"It is worth noting\".",
+    "direct": "State the problem, then the fix. No introductions, no softening.",
+    "teaching": "Say what goes wrong and, in a few words, the principle behind it, so that the author recognises it next time.",
+}
+
+
+def style(c: Comments, name: str) -> str:
+    """How long and in what tone to write, from the project's settings."""
+    if name == "review":
+        size = f"The title and explanation of a finding together fit in {c.lines} lines, about {c.lines * 18} words. Name the trigger and the consequence once and stop. Code goes in `example` or `replacement`, never in the explanation." if c.lines else "Explain a finding in two to four sentences."
+        top = f"The summary fits in {c.summary_lines} lines, about {c.summary_lines * 18} words." if c.summary_lines else "The summary takes two to four sentences."
+        return f"{size} {top} {TONE[c.tone]}"
+    if name == "chat":
+        return (f"Keep the answer to {c.lines} lines, about {c.lines * 18} words, plus code if it helps. Go longer only if the person asks for detail. " if c.lines else "") + TONE[c.tone]
+    return ""
+
+
+def system(custom: Prompts, name: str, comments: Comments | None = None) -> str:
+    return "\n\n".join(x for x in (getattr(custom, name).strip() or DEFAULTS[name], style(comments, name) if comments else "", FIXED[name]) if x)

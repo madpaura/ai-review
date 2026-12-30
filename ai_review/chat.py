@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from sqlalchemy import select
 
-from . import gitops, prompts, render, review
+from . import gitops, learn, prompts, render, review
 from .config import settings
 from .db import FindingRow, Learning, PullRequest, now, session
 from .jobs import enqueue
@@ -23,6 +23,8 @@ def addressed(ev: Event, project_id: int, cfg: ProjectSettings) -> str | None:
     """The message meant for us, or None. A reply inside one of our threads needs no mention."""
     if is_ours(ev.text):
         return None
+    if re.fullmatch(r"[@/]help[\s.!?]*", ev.text.strip(), re.I):
+        return "help"
     word = re.compile(rf"(?<!\w){re.escape(cfg.review.trigger)}(?!\w)", re.I)
     if word.search(ev.text):
         return word.sub("", ev.text).strip() or "help"
@@ -48,6 +50,8 @@ def handle(project_id: int, event: dict) -> None:
     row = upsert_pr(project_id, pr)
     with session() as s:
         finding = s.scalar(select(FindingRow).where(FindingRow.pr_id == row.id, FindingRow.comment_id == ev.root_id)) if ev.root_id else None
+    if finding and learn.agrees(text) and sum(m.ours for m in host.thread(ev)) < 2:  # later on, "makes sense" may be about our last answer
+        text = "agree"
     answer = command(text, ev, project_id, row, finding, cfg)
     if answer is None:
         answer = converse(text, ev, project_id, cfg, host, pr, finding)
@@ -55,14 +59,25 @@ def handle(project_id: int, event: dict) -> None:
 
 
 def command(text: str, ev: Event, project_id: int, row: PullRequest, finding: FindingRow | None, cfg: ProjectSettings) -> str | None:
-    m = re.match(r"(review|help|pause|resume|dismiss|ignore rule|remember)\b[:\s]*(.*)", text, re.I | re.S)
+    m = re.match(r"(review|help|pause|resume|dismiss|ignore rule|remember|agreed?)\b[:\s]*(.*)", text, re.I | re.S)
     if not m:
         return None
-    verb, rest = m[1].lower(), m[2].strip()
+    verb, rest = m[1].lower(), m[2].strip(" ,.!\n")
+    if verb.startswith("agree"):
+        if not finding:
+            return "Say that in the finding's thread, so I know which one you mean." if not rest else None
+        if re.search(r"\?|\b(but|not|except|however|with)\b|n['\u2019]t\b", rest, re.I):
+            return None  # more to talk about
+        if finding.status == "dismissed":
+            return "This one was dismissed, so I did not note it."
+        if cfg.comments.learn:
+            learn.agree(finding.id, ev.author, rest)
+            return "Thanks, noted. I'll look for this in later reviews too."
+        return "Thanks for confirming."
     if verb in ("review", "help", "pause", "resume") and len(rest) > 20:
         return None  # a sentence that happens to start with the word
     if verb == "help":
-        return render.help_text(cfg.review.trigger)
+        return render.help_text(cfg.review.trigger, cfg.comments.learn)
     if verb == "review":
         enqueue(project_id, "review", f"pr-{ev.number}", {"number": ev.number, "forced": True})
         return "Reviewing the latest commit now. I will update the summary when it is done."
@@ -79,6 +94,7 @@ def command(text: str, ev: Event, project_id: int, row: PullRequest, finding: Fi
             return f"Use `{verb}` as a reply inside the finding's thread, so I know which one you mean."
         f = s.get(FindingRow, finding.id)
         f.status, f.closed_at = "dismissed", now()
+        learn.withdraw(s, f.id)
         if verb == "ignore rule" and f.tool != "ai":
             s.add(Learning(project_id=project_id, text=f"Do not report {f.tool}/{f.rule}. {rest}".strip()[:2000], rule=f"{f.tool}/{f.rule}", author=ev.author))
             done = f"I will not report `{f.tool}/{f.rule}` in this project any more."
@@ -111,7 +127,7 @@ def converse(text: str, ev: Event, project_id: int, cfg: ProjectSettings, host, 
             "\n".join(review.page_text(p) for p in pages),
             f"<conversation>\n{talk[-20000:]}\n</conversation>",
             f"Reply to this comment from {ev.author}:\n{text[:8000]}"] if x)
-        return clean_markdown(llm.run("chat", prompts.system(cfg.prompts, "chat"), prompt, tools=review.tools(work, graph, project_id), effort="medium"))
+        return clean_markdown(llm.run("chat", prompts.system(cfg.prompts, "chat", cfg.comments), prompt, tools=review.tools(work, graph, project_id), effort="medium"))
     except LLMUnavailable as e:
         return f"I cannot answer questions right now: {e}. Commands such as `{cfg.review.trigger} help` still work."
     finally:

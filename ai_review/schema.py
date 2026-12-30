@@ -34,6 +34,24 @@ class Review(Strict):
     max_diff_lines: int = Field(6000, ge=100, description="Largest change the model reviews in full. The biggest files beyond it are listed as not reviewed.")
 
 
+class Comments(Strict):
+    """How the reviewer writes. Applies to the next review."""
+    lines: int = Field(2, ge=0, le=20, description="Longest text of a review comment, in lines of about 110 characters. Code examples come on top. 0 means no limit.")
+    code: bool = Field(True, description="Show a code example of the fix when there is one. One-click suggestions stay either way.")
+    tone: Literal["natural", "direct", "teaching"] = Field("natural", description="Natural reads like a colleague. Direct states the problem and the fix. Teaching adds why it matters.")
+    learn: bool = Field(True, description="When a team member agrees with or likes a comment, remember it for later reviews. Bitbucket Cloud does not let tools read likes, so a reply such as \"agreed\" counts there.")
+    summary_lines: int = Field(2, ge=0, le=20, description="Longest description of the change at the top of the summary, in lines. 0 means no limit.")
+    risk: bool = Field(True, description="Summary: risk, review time and suggested reviewers, in one line.")
+    requirements: bool = Field(True, description="Summary: requirements from the ticket that are not met yet.")
+    wiki_rules: bool = Field(True, description="Summary: wiki rules that this change breaks or may break.")
+    callers: bool = Field(True, description="Summary: callers that this change does not update.")
+    memory: bool = Field(True, description="Summary: memory fitment table.")
+    coverage: bool = Field(True, description="Summary: coverage of the changed lines.")
+    questions: bool = Field(True, description="Summary: questions for the author, three at most.")
+    walkthrough: bool = Field(False, description="Summary: what changed in each file.")
+    more_findings: bool = Field(True, description="Summary: list the findings that got no comment of their own. Off leaves their number and a link to the report.")
+
+
 class Checks(Strict):
     lint: bool = Field(True, description="ruff, biome, shellcheck, hadolint, yamllint")
     style: Literal["auto", "always", "off"] = Field("auto", description="Formatting. Auto follows a formatter config found in the repository.")
@@ -166,6 +184,7 @@ class LlmServer(Strict):
 
 class ProjectSettings(Strict):
     review: Review = Field(default_factory=Review)
+    comments: Comments = Field(default_factory=Comments)
     gate: Gate = Field(default_factory=Gate)
     checks: Checks = Field(default_factory=Checks)
     build: Build = Field(default_factory=Build)

@@ -1,21 +1,78 @@
 """Findings and summaries as pull request comments."""
 from __future__ import annotations
 
+import re
+
 from .config import settings
 from .knowledge.cite import link
-from .schema import rank
+from .schema import Comments, rank
 from .security import clean_markdown as clean
 
 ICON = {"critical": "🛑", "high": "🔴", "medium": "🟠", "low": "🟡", "info": "⚪"}
 
 
-def inline(f: dict, trigger: str) -> str:
-    body = f"{ICON[f['severity']]} **{f['severity'].capitalize()}** · {f['category']}\n\n{clean(f['message'])}"
-    if f.get("fix"):
-        body += f"\n\n**How to fix:** {clean(f['fix'])}"
-    src = "AI finding" if f["tool"] == "ai" else f"{f['tool']} `{f['rule']}`"
-    also = f", also {', '.join(f['also'])}" if f.get("also") else ""
-    return body + f"\n\n{src}{also}. Reply with a question, or with `{trigger} dismiss`."
+WIDTH = 110  # characters in one line of a comment
+FENCE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", re.S | re.M)
+LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+
+
+def seen(text: str) -> int:
+    """How long the text looks: link addresses and marks do not show."""
+    return len(re.sub(r"[*`]", "", LINK.sub(r"\1", text)))
+
+
+def sentences(text: str) -> list[str]:
+    """Paragraphs become running text. A title without a full stop gets one."""
+    out = []
+    for p in re.split(r"\n\s*\n", text):
+        p = " ".join(re.sub(r"^\*\*(.+)\*\*$", r"\1", p.strip()).split())
+        if p:
+            out += re.split(r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+(?=[A-Z`\"\u201c(\[*_])", p if p[-1] in ".!?:`" else p + ".")
+    return out
+
+
+def cut(text: str, room: int) -> str:
+    if seen(text) <= room:
+        return text
+    text = re.sub(r"[\s,;:(]+(e\.g\.|i\.e\.)?$", "", LINK.sub(r"\1", text)[:max(room, 20)].rsplit(" ", 1)[0])
+    return text + ("`" if text.count("`") % 2 else "") + ("**" if text.count("**") % 2 else "") + "\u2026"
+
+
+def crisp(message: str, fix: str, room: int) -> tuple[str, list[str]]:
+    """The text cut to whole sentences that fit, and the code blocks. The defect comes first, then its fix, then the details."""
+    code = [m[0] for t in (message, fix) for m in FENCE.finditer(t)]
+    say, todo = sentences(FENCE.sub("\n\n", message)), sentences(FENCE.sub("\n\n", fix))
+    say = [x for x in say if x not in (".", ":")] or [""]
+    if not room:
+        return " ".join(say + todo), code
+    kept = {0: cut(say[0], room)}
+    room -= seen(kept[0])
+    for n in ([len(say)] if todo else []) + [*range(1, len(say)), *range(len(say) + 1, len(say) + len(todo))]:
+        x = (say + todo)[n]
+        if seen(x) + 1 > room:
+            if n in (1, len(say)) and room > 60:  # half a sentence of reason beats none
+                kept[n], room = cut(x, room - 2), 0
+            if n != len(say):
+                break
+            continue
+        kept[n] = x
+        room -= seen(x) + 1
+    return " ".join(kept[n] for n in sorted(kept)), code
+
+
+def inline(f: dict, how: Comments) -> str:
+    """One paragraph a developer reads at a glance, then the code. The dashboard keeps the full text."""
+    message, _, basis = f["message"].partition("\n\n**Based on:** ")
+    links = list(dict.fromkeys(m[0] for m in LINK.finditer(basis)))[:2]
+    tail = "" if f["tool"] == "ai" and not links else f" ({', '.join(links) if links else f['tool']})"
+    head = f"{ICON[f['severity']]} **{f['severity'].capitalize()}:** "
+    text, code = crisp(message, f.get("fix") or "", how.lines * WIDTH - seen(head + tail) if how.lines else 0)
+    if not how.code or f.get("suggestion") is not None:  # the suggestion already shows the fix
+        code = []
+    text = text[:1].upper() + text[1:]
+    if text.endswith(":"):  # it led to the code
+        text, tail = text[:-1], tail + (":" if code else ".")
+    return "\n\n".join([clean(head + text + tail), *(clean(c) for c in code)])
 
 
 def size(n: int) -> str:
@@ -47,42 +104,49 @@ def fold(title: str, body: str, html: bool) -> str:
 
 def summary(run_id: int, data: dict, findings: list[dict], verdict: str, cfg, html: bool, sha: str) -> str:
     """`html` is False for Bitbucket, which does not render <details>."""
+    show = cfg.comments
+    line = lambda text, n=1: clean(crisp(text, "", n * WIDTH)[0])  # noqa: E731
     count = {s: sum(f["severity"] == s for f in findings) for s in ICON}
     total = ", ".join(f"{n} {s}" for s, n in count.items() if n) or "no findings"
     out = [f"## {'✅ Ready for human review' if verdict == 'pass' else '❌ Needs changes'}", f"Reviewed `{sha[:10]}`: {total}."]
     if data.get("notes"):
         out.append("\n".join(f"> ⚠️ {clean(n)}" for n in data["notes"]))
     if data.get("summary"):
-        out.append(clean(data["summary"]))
-        out.append(f"**Risk:** {data['risk']}. {clean(data['risk_reason'])}\n\n**Review time:** about {data['review_minutes']} min"
-                   + (f"\n\n**Suggested reviewers:** {', '.join(clean(r) for r in data['reviewers'])}" if data.get("reviewers") else ""))
+        out.append(line(data["summary"], show.summary_lines))
+        if show.risk:
+            out.append(f"**Risk:** {data['risk']}, about {data['review_minutes']} min to review. {line(data['risk_reason'])}"
+                       + (f" **Reviewers:** {', '.join(clean(r) for r in data['reviewers'])}" if data.get("reviewers") else ""))
     blockers = [f for f in findings if rank(f["severity"]) >= rank(cfg.gate.fail_on)]
     if blockers:
-        out.append("### Fix before merging\n\n" + "\n".join(f"- {ICON[f['severity']]} {where(f)}{clean(f['message'].split(chr(10))[0])[:220]}" for f in blockers[:15])
+        out.append("### Fix before merging\n\n" + "\n".join(f"- {ICON[f['severity']]} {where(f)}{line(f['message'])}" for f in blockers[:15])
                    + (f"\n- and {len(blockers) - 15} more" if len(blockers) > 15 else ""))
-    if data.get("requirements"):
-        mark = {"met": "✅", "partial": "🟠", "missing": "❌", "unclear": "❔"}
-        out.append("### Requirements\n\n| | Requirement | Note |\n|---|---|---|\n" + "\n".join(f"| {mark[r['status']]} | {cell(r['item'])} | {cell(r['note'])} |" for r in data["requirements"]))
-    if rules := [r for r in data.get("rules") or [] if r["status"] != "followed"]:
+    if show.requirements and data.get("requirements"):
+        mark = {"partial": "🟠", "missing": "❌", "unclear": "❔"}
+        todo = [r for r in data["requirements"] if r["status"] != "met"]
+        out.append(f"### Requirements: {len(data['requirements']) - len(todo)} of {len(data['requirements'])} met"
+                   + ("\n\n" + "\n".join(f"- {mark[r['status']]} {cell(r['item'])}: {line(r['note'])}" for r in todo) if todo else ""))
+    if show.wiki_rules and (rules := [r for r in data.get("rules") or [] if r["status"] != "followed"]):
         mark = {"broken": "❌", "unclear": "❔"}
         out.append("### Wiki rules to look at\n\n| | Rule | Page | Note |\n|---|---|---|---|\n" + "\n".join(
             f"| {mark[r['status']]} | {cell(r['rule'])} | {cell(link(r['page'], r['url']))} | {cell(r['note'])} |" for r in sorted(rules, key=lambda r: r["status"])[:20]))
-    if data.get("impact"):
+    if show.callers and data.get("impact"):
         out.append("### Callers this change does not update\n\n" + "\n".join(
             f"- `{i['symbol']}` {'was removed' if i['state'] == 'removed' else 'changed its signature'}: {', '.join(f'`{c}`' for c in i['callers'][:5])}" for i in data["impact"][:10]))
-    if data.get("memory"):
+    if show.memory and data.get("memory"):
         out.append("### Memory fitment\n\n" + clean(memory(data["memory"])))
-    if data.get("diff_coverage") is not None:
+    if show.coverage and data.get("diff_coverage") is not None:
         out.append(f"**Coverage of changed lines:** {data['diff_coverage']}%")
-    if data.get("questions"):
-        out.append("### Questions for the author\n\n" + "\n".join(f"- {clean(q)}" for q in data["questions"]))
-    if data.get("walkthrough"):
+    if show.questions and data.get("questions"):
+        out.append("### Questions for the author\n\n" + "\n".join(f"- {clean(q)}" for q in data["questions"][:3]))
+    if show.walkthrough and data.get("walkthrough"):
         out.append(fold("Walkthrough", "| File | Change |\n|---|---|\n" + "\n".join(f"| `{w['path']}` | {cell(w['change'])} |" for w in data["walkthrough"][:60]), html))
     rest = [f for f in findings if not f.get("posted") and f not in blockers]
-    if rest:
+    if rest and not show.more_findings:
+        out.append(f"{len(rest)} more finding{'s are' if len(rest) > 1 else ' is'} in the report.")
+    elif rest:
         out.append(fold(f"{len(rest)} more finding{'s' if len(rest) > 1 else ''} not posted inline",
-                        "\n".join(f"- {ICON[f['severity']]} {where(f)}{clean(f['message'].split(chr(10))[0])[:200]} ({f['tool']})" for f in rest[:40]), html))
-    out.append(f"[Full report]({settings.public_url}/#/runs/{run_id}). Ask me anything with `{cfg.review.trigger}`, or `{cfg.review.trigger} help`.")
+                        "\n".join(f"- {ICON[f['severity']]} {where(f)}{line(f['message'])} ({f['tool']})" for f in rest[:40]), html))
+    out.append(f"[Full report]({settings.public_url}/#/runs/{run_id}). Reply to any comment to discuss it, or write `@help` for all commands.")
     return "\n\n".join(out)[:60000]
 
 
@@ -94,11 +158,20 @@ def where(f: dict) -> str:
     return f"`{f['path']}:{f['line']}` " if f.get("path") and f.get("line") else f"`{f['path']}` " if f.get("path") else ""
 
 
-def help_text(t: str) -> str:
-    return f"""Write `{t}` and a question, or reply in one of my threads. I also understand:
+def help_text(t: str, learns: bool = True) -> str:
+    agree = f"\n- `agree` tells me the comment was useful{', and I look for the same problem in later reviews. A like does the same on GitHub and Bitbucket Data Center' if learns else ''}"
+    return f"""**In a finding's thread**, just reply. No need to mention me.
 
+- Any question gets an answer{agree}
+- `dismiss <reason>` closes the finding, and I remember the reason
+- `ignore rule <reason>` stops that rule for this project
+
+**Anywhere in the pull request**
+
+- `{t} <question>` asks me anything about the change
 - `{t} review` reviews the latest commit now
-- `{t} dismiss <reason>` in a finding's thread closes that finding
-- `{t} ignore rule <reason>` in a finding's thread stops that rule for this project
 - `{t} remember <preference>` teaches me something for later reviews
-- `{t} pause` and `{t} resume` turn automatic reviews of this pull request off and on"""
+- `{t} pause` and `{t} resume` turn automatic reviews of this pull request off and on
+- `@help` shows this list
+
+{' '.join(f'{ICON[s]} {s}' for s in ICON)}"""

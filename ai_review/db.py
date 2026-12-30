@@ -148,6 +148,7 @@ class FindingRow(Base):
     suggestion: Mapped[str | None]
     status: Mapped[str] = mapped_column(String(12), default="open")  # open | fixed | dismissed
     comment_id: Mapped[str] = mapped_column(String(60), default="")
+    agreed_by: Mapped[str] = mapped_column(String(120), default="", server_default="")  # stays, so a removed preference does not come back
     created_at: Mapped[datetime] = mapped_column(default=now)
     closed_at: Mapped[datetime | None]
 
@@ -166,7 +167,7 @@ class Usage(Base):
 
 
 class Learning(Base):
-    """Team preferences: taught in chat, by dismissing a finding, or in the dashboard."""
+    """Team preferences: taught in chat, by dismissing, agreeing with or liking a finding, or in the dashboard."""
     __tablename__ = "learnings"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
@@ -175,6 +176,8 @@ class Learning(Base):
     path_glob: Mapped[str] = mapped_column(String(300), default="")
     author: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(default=now)
+    kind: Mapped[str] = mapped_column(String(12), default="note", server_default="note")  # note | agreed
+    finding_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id", ondelete="SET NULL"))  # the comment they agreed with
 
 
 class Node(Base):
@@ -274,8 +277,12 @@ def init() -> None:
             c.execute(text("SELECT pg_advisory_xact_lock(7201)"))
         Base.metadata.create_all(c)
         # create_all makes new tables but leaves existing ones alone, so a column added later is added here.
-        if "group_id" not in {x["name"] for x in inspect(c).get_columns("projects")}:
-            c.execute(text("ALTER TABLE projects ADD COLUMN group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL"))
+        for table, column, kind in (("projects", "group_id", "INTEGER REFERENCES groups(id) ON DELETE SET NULL"),
+                                    ("findings", "agreed_by", "VARCHAR(120) NOT NULL DEFAULT ''"),
+                                    ("learnings", "kind", "VARCHAR(12) NOT NULL DEFAULT 'note'"),
+                                    ("learnings", "finding_id", "INTEGER REFERENCES findings(id) ON DELETE SET NULL")):
+            if column not in {x["name"] for x in inspect(c).get_columns(table)}:
+                c.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind}"))
 
 
 @contextmanager

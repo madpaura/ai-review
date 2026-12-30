@@ -102,6 +102,9 @@ class Provider:
     def reply(self, ev: Event, body: str) -> None: raise NotImplementedError
     def thread(self, ev: Event) -> list[Message]: raise NotImplementedError
     def fixed(self, number: int, comment_id: str, body: str) -> None: raise NotImplementedError
+    def likes(self, number: int, comment_ids: list[str], maintainers: set[str]) -> dict[str, list[str]]:
+        """Who liked each of our comments, team members only. Empty where the host offers no way to read likes."""
+        return {}
     def status(self, sha: str, state: str, text: str, url: str) -> None: raise NotImplementedError
 
 

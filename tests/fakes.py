@@ -51,6 +51,7 @@ class Fake:
         self.root, self.repo, self.calls, self.comments, self.prompts, self.statuses = root, repo, [], {}, [], []
         self.next_id, self.ai_turns = 100, 0
         self.reject_batch = self.garble = False
+        self.private, self.likes = True, {}  # comment id: reactions
         self.openai_calls: list[dict] = []
         self.auth: dict[str, dict] = {}  # last sign-in headers per path
         outer = self
@@ -203,11 +204,17 @@ class Fake:
         if path == "/rest/api/2/search":
             return 200, {"total": 1, "issues": [{"key": "FW-9", "fields": {"summary": "Limit names", "description": "At most 15.", "status": {"name": "Open"}}}]}
         # GitHub
-        if m := re.fullmatch(r"/api/v3/repos/acme/firmware(/.*)", path):
+        if m := re.fullmatch(r"/api/v3/repos/acme/firmware(/.*|)", path):
             p = m[1]
             if p == "/pulls/1":
                 return 200, {"title": "FW-7 Filter the sensor input", "body": "Moving average.", "user": {"login": "sam"}, "html_url": "https://example.com/pr/1", "draft": False, "state": "open",
                              "head": {"sha": head, "ref": "FW-7-filter", "repo": {"full_name": "acme/firmware"}}, "base": {"ref": "main"}}
+            if p == "":
+                return 200, {"private": self.private}
+            if m2 := re.fullmatch(r"/collaborators/(\w+)", p):
+                return (200, {}) if m2[1] in ("sam", "kim") else (404, {})
+            if m2 := re.fullmatch(r"/pulls/comments/(\d+)/reactions", p):
+                return 200, self.likes.get(int(m2[1]), [])
             if p == "/pulls/1/reviews":
                 if self.reject_batch:
                     return 422, {"message": "line must be part of the diff"}
@@ -217,7 +224,7 @@ class Fake:
             if p == "/pulls/1/comments" and method == "POST":
                 return 201, self.new("inline", d, user=me)
             if p == "/pulls/1/comments":
-                return 200, [c for c in self.comments.values() if c["kind"] in ("inline", "reply", "human")]
+                return 200, [{**c, "reactions": {"+1": len(self.likes.get(c["id"], []))}} for c in self.comments.values() if c["kind"] in ("inline", "reply", "human")]
             if m2 := re.fullmatch(r"/pulls/1/comments/(\d+)/replies", p):
                 return 201, self.new("reply", d, user=me, in_reply_to_id=int(m2[1]))
             if p == "/issues/1/comments" and method == "POST":
@@ -243,6 +250,8 @@ class Fake:
             if "/statuses/build" in p:
                 self.statuses.append(d["state"])
                 return 201, {}
+        if m := re.fullmatch(r"/rest/comment-likes/1\.0/projects/acme/repos/firmware/pull-requests/1/comments/(\d+)/likes", path):
+            return 200, {"values": self.likes.get(int(m[1]), [])}
         if path.startswith("/rest/api/1.0/projects/acme/repos/firmware/pull-requests/1"):
             if path.endswith("/comments"):
                 return 201, self.new("inline" if "anchor" in d else "reply" if "parent" in d else "summary", d)
