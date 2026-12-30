@@ -102,7 +102,7 @@ def loads(text: str, default):
         return default
 
 
-def format_findings(ctx: Ctx, path: str, formatted: str, tool: str) -> None:
+def format_findings(ctx: Ctx, path: str, formatted: str, tool: str, severity: str = "info") -> None:
     """Turn 'original vs formatted' into one suggestion per hunk that touches the change."""
     original = (ctx.root / path).read_text("utf-8", "replace")
     a, b = original.splitlines(), formatted.splitlines()
@@ -114,7 +114,7 @@ def format_findings(ctx: Ctx, path: str, formatted: str, tool: str) -> None:
                 continue
             i1, j1 = i1 - 1, j1 - 1
         if ctx.touches(path, i1 + 1, i2):
-            ctx.add(Finding(tool, "format", "style", "info", "Formatting differs from the project style.",
+            ctx.add(Finding(tool, "format", "style", severity, "Formatting differs from the project style.",
                             path, i1 + 1, i2, suggestion="\n".join(b[j1:j2])))
 
 

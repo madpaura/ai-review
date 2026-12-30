@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import prompts
+from . import prompts, style
 from .db import Learning, WikiPage
 from .gitops import FileDiff, read_file
 from .knowledge import wiki
@@ -26,7 +26,7 @@ class AIFinding(BaseModel):
     line: int = Field(description="First line on the new side of the diff. It must be an added line (marked +).")
     end_line: int
     severity: Severity
-    category: Literal["bug", "security", "memory", "concurrency", "performance", "api", "embedded", "requirement", "test", "maintainability"]
+    category: Literal["bug", "security", "memory", "concurrency", "performance", "api", "embedded", "requirement", "test", "maintainability", "style"]
     title: str = Field(description="One short sentence naming the defect.")
     explanation: str = Field(description="The input or state that triggers it and what goes wrong. Does not repeat the title. The instructions set the length.")
     example: str = Field(description="A short code example of the fix. Empty when `replacement` says it all.")
@@ -141,6 +141,8 @@ def build_prompt(pr: PR, diffs: list[FileDiff], skipped: list[str], touched: lis
     return "\n\n".join(x for x in [
         part("pull_request", f"#{pr.number} {pr.title}\nAuthor: {pr.author}\nBranch: {pr.head_ref} into {pr.base_ref}\n\n{pr.body[:8000]}"),
         part("team_guidelines", cfg.review.guidelines),
+        part("style_rules", cfg.style.words.strip() if cfg.checks.style != "off" else ""),
+        part("code_style", style.in_words(metrics.get("style"))),
         part("team_preferences", "\n".join(f"- {x.text}" for x in learnings if x.kind != "agreed")),
         part("comments_the_team_agreed_with", "\n".join(f"- {x.text}" for x in [x for x in learnings if x.kind == "agreed"][-SHOWN:])),
         part("tickets", "\n\n".join(f"{t}\n{b[:6000]}" for t, b, _ in tickets)),
@@ -154,6 +156,8 @@ def build_prompt(pr: PR, diffs: list[FileDiff], skipped: list[str], touched: lis
         part("not_shown", "Too large to show, use read_file if needed: " + ", ".join(skipped) if skipped else ""),
         part("diff", "\n\n".join(f"=== {d.path} ({d.status}{' from ' + d.old_path if d.old_path else ''}) ===\n{d.text}" for d in diffs if d.path not in skipped)),
         "Review this change." + (" Go through every rule in wiki_rules. List the ones this change touches under `rules`, and report each broken one as a finding with the rule's id in `sources`." if rules else "")
+        + (" Also hold the added lines against style_rules, which the team wrote. This is the one exception to leaving out style: report each break as a finding of category style and severity low, and name the rule." if cfg.style.words.strip() and cfg.checks.style != "off" else "")
+        + (" Code you write in `example` and `replacement` follows code_style." if metrics.get("style") else "")
         + (" The comments the team agreed with show what this team finds useful: look for the same kinds of problems, but report one only if this change has it." if any(x.kind == "agreed" for x in learnings) else "")
         + (" A finding that rests on a wiki page or ticket names it in `sources`." if pages or tickets else ""),
     ] if x)
@@ -204,10 +208,11 @@ def verify(llm: LLM, findings: list[AIFinding], diffs: list[FileDiff], kit: list
         """What the sources really say, so a claim about them can be checked."""
         return "".join(f"\nCites {n}: " + (f"{hit[1].title}: {hit[1].text[:3000]}" if (hit := library.find(n)) else "no such source exists") for n in f.sources)
 
-    text = "\n\n".join(f"{i}. [{f.severity}] {f.path}:{f.line}-{f.end_line} {f.title}\n{f.explanation}\nProposed replacement: {f.replacement!r}{cited(f)}" for i, f in enumerate(findings))
+    text = "\n\n".join(f"{i}. [{f.severity}, {f.category}] {f.path}:{f.line}-{f.end_line} {f.title}\n{f.explanation}\nProposed replacement: {f.replacement!r}{cited(f)}" for i, f in enumerate(findings))
     paths = {f.path for f in findings}
     diff = "\n\n".join(f"=== {d.path} ===\n{d.text}" for d in diffs if d.path in paths)
-    got = {v.id: v for v in llm.run("verify", prompts.system(llm.cfg.prompts, "verify"), f"<findings>\n{text}\n</findings>\n\n<diff>\n{diff}\n</diff>\n\nGive one verdict per finding. A finding that misreads the source it cites does not hold, unless the code alone proves it.", Verdicts, kit).verdicts}
+    told = f"<style_rules>\n{llm.cfg.style.words.strip()}\n</style_rules>\n\nA finding of category style holds if the code breaks one of these rules. It needs no failure.\n\n" if any(f.category == "style" for f in findings) else ""
+    got = {v.id: v for v in llm.run("verify", prompts.system(llm.cfg.prompts, "verify"), f"{told}<findings>\n{text}\n</findings>\n\n<diff>\n{diff}\n</diff>\n\nGive one verdict per finding. A finding that misreads the source it cites does not hold, unless the code alone proves it.", Verdicts, kit).verdicts}
     out = []
     for i, f in enumerate(findings):
         v = got.get(i)

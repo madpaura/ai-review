@@ -81,7 +81,7 @@ class Job(Base):
     __tablename__ = "jobs"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
-    kind: Mapped[str] = mapped_column(String(20))  # review | chat | index | sync | wiki
+    kind: Mapped[str] = mapped_column(String(20))  # review | chat | index | sync | wiki | style
     key: Mapped[str] = mapped_column(String(200), default="", index=True)
     payload: Mapped[dict] = mapped_column(default=dict)
     status: Mapped[str] = mapped_column(String(12), default="queued", index=True)  # queued | running | paused | done | failed | cancelled
@@ -206,6 +206,16 @@ class KeptRule(Base):
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
     rule: Mapped[str] = mapped_column(String(220), primary_key=True)
     at: Mapped[datetime] = mapped_column(default=now)
+
+
+class StyleTemplate(Base):
+    """The style of a project's existing code, learned once and then kept until someone asks to learn it again."""
+    __tablename__ = "style_templates"
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    sha: Mapped[str] = mapped_column(String(40), default="")
+    at: Mapped[datetime] = mapped_column(default=now)
+    data: Mapped[dict] = mapped_column(default=dict)
+    error: Mapped[str] = mapped_column(default="")
 
 
 class Node(Base):

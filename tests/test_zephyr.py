@@ -122,6 +122,12 @@ def test_slips(check, line, rules):
     assert check(guards, f"struct s {{ char *p; int id; }};\nvoid f(struct s *s, char **d, int n)\n{{\n{line}\n}}\n").rules == rules
 
 
+def test_a_lock_that_moved_into_a_helper(check):
+    code = "static int total;\n%s\nint f(int n)\n{\n%s\n}\n"
+    lock = "k_mutex_lock(&m, K_FOREVER); total = n; k_mutex_unlock(&m);"
+    assert check(guards, code % (f"static void put(int n)\n{{\n{lock}\n}}", "put(n); total = 0; return 0;"), code % ("", lock + " return 0;")).rules == []
+
+
 def test_a_removed_attribute_and_a_misspelled_function(check):
     ctx = check(guards, "static uint8_t dma_buf[8];\nint sensor_clock_is_ready(void);\nvoid f(void) { sensorr_clock_is_ready(); }\n",
                 "static uint8_t dma_buf[8] __aligned(32);\nint sensor_clock_is_ready(void);\nvoid f(void) { sensor_clock_is_ready(); }\n")

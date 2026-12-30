@@ -119,7 +119,7 @@ Use a separate bot account, so comments do not appear under a person's name. To 
 
 | Area | What is covered |
 |---|---|
-| Lint and style | ruff, biome, shellcheck, hadolint, yamllint, clang-format |
+| Lint and style | ruff, biome, shellcheck, hadolint, yamllint, clang-format, naming and layout [learned from your code or set by you](#code-style) |
 | Static analysis | cppcheck (optional MISRA), clang-tidy (again with the real flags after a build), complexity that the change adds, callers left behind by a changed signature |
 | What a change takes away | Checks, locks, alignment, `volatile` and cache calls that were there before and are still needed |
 | Security | semgrep with the rules in `analyzer/review_analyzer/rules` and your own in `.semgrep/`, bandit, committed secrets, vulnerable dependencies (osv.dev) |
@@ -151,6 +151,27 @@ Only repository members can use the chat, and only their likes count. On Bitbuck
 ## Length and tone
 
 A comment is at most two lines of text (about 220 characters), plus a code example. The full text of a finding stays in the dashboard. Under **Settings**, **Comments and summary**, an administrator sets the length and tone of comments, the length of the summary and which parts it has.
+
+## Code style
+
+Reviews hold new lines in C, C++, Python, JavaScript and TypeScript against a style. For each convention the first of these that says something counts:
+
+1. **Your own style**, set by an administrator under **Settings**, **Code style**, for a project or a group.
+2. **The repository's config files**: `.clang-format`, `ruff.toml`, `biome.json`, `.editorconfig`, and the settings of Black and Prettier. If `.clang-tidy` or ruff already checks names, learned names stay out of the way.
+3. **The existing code.** When a project is added, or at its next review, ai-review reads up to 300 files per language, starting with those the team changes most, and keeps the result as a template. It uses no language model. The template stays the same until someone presses **Learn again**.
+
+What is learned: indentation, line length, quotes, the naming of functions, types, variables, globals and macros, and settings for the formatter. A convention counts only if at least 90% of the code follows it. Formatter settings count only if they leave at least 95% of the existing lines as they are. Lint rules of low severity that 30% of the files break are left out, unless the repository configures that linter. The page shows all of this with the numbers behind it, and each part can be changed or turned off.
+
+Your own style can hold:
+
+| Part | Example |
+|---|---|
+| A naming style | `snake_case`, `g_{snake_case}`, `{snake_case}_t`, or a regular expression such as `/^drv_/` |
+| A whole formatter file | The text of a `.clang-format`, `ruff.toml` or `biome.json`. The learned one can be the start |
+| Patterns that new code must not contain | `\bprintf\(` with the comment "Use LOG_INF instead." |
+| Rules in plain words | "Error codes are negative errno values." The language model checks these |
+
+A break of your own style gets a comment of its own, of low severity. A break of a learned or repository style is only listed in the summary. Names that the code used before the change, such as a vendor's callbacks, are left alone.
 
 ## Optional features
 

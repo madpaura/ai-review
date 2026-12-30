@@ -144,7 +144,11 @@ def lock_removed(ctx: Ctx, p: Program, f: Func, was: Func) -> None:
         callers = p.callers_of(f.key)
         if callers and all(held for *_, held in callers):
             continue
-        shared = next((it for it in flat(f.body) if it[0] == "acc" and it[3] != "r" and (it[1] not in f.locals and it[1] not in f.params or "->" in it[2])), None)
+        inner = {c[1] for it in b if (g := p.callee(f, it[1])) for c in flat(g.body) if c[0] == "call"}
+        if take in inner or inner & set(pairs_in(inner)):
+            continue  # a helper takes it now
+        under = {it[1:3] for it in flat(was.body) if it[0] == "acc" and it[3] != "r" and a[takes[0]][3] <= it[4] <= a[gives[-1]][3]}
+        shared = next((it for it in flat(f.body) if it[0] == "acc" and it[3] != "r" and it[1:3] in under and (it[1] not in f.locals and it[1] not in f.params or "->" in it[2])), None)
         if shared:
             key = lock_key(a[takes[0]]).lstrip("&")
             ctx.add(Finding("guards", "lock-removed", "static", "medium", f"`{f.name}` no longer takes {f'`{key}`' if key else 'the lock'} with `{take}`, and it still writes `{shared[1]}{shared[2].replace('->*', '')}`.",

@@ -47,6 +47,7 @@ from .db import (
     Run,
     ServerSettings,
     Source,
+    StyleTemplate,
     User,
     WikiPage,
     now,
@@ -636,6 +637,7 @@ def create_project(data: ProjectIn, u: User = Depends(admin)):
     audit(u, "created project", p.name)
     if held.get("token") or held.get("app_id"):
         enqueue(p.id, "index", "index")
+        enqueue(p.id, "style", "style")
     return {**view(p), "webhook_secret": held["webhook_secret"]}  # shown this one time
 
 
@@ -689,7 +691,7 @@ def renew_webhook_secret(pid: int, u: User = Depends(admin)):
 def drop_project(pid: int, u: User = Depends(admin)):
     p = one(pid)
     with session() as s:
-        for t in (Job, Edge, Node, FindingRow, db.Usage, KeptRule, Learning, Source, Pick, Picture, WikiPage, Run, PullRequest):
+        for t in (Job, Edge, Node, FindingRow, db.Usage, KeptRule, Learning, StyleTemplate, Source, Pick, Picture, WikiPage, Run, PullRequest):
             s.execute(delete(t).where(t.project_id == pid))
         s.execute(delete(Delivery).where(Delivery.id.startswith(f"{pid}:")))
         s.execute(delete(Project).where(Project.id == pid))
@@ -762,11 +764,30 @@ def start_index(pid: int, _: User = Depends(admin)):
     return {}
 
 
+# ---- code style ------------------------------------------------------------------------------
+
+@app.get("/api/projects/{pid}/style")
+def get_style(pid: int, _: User = Depends(user)):
+    """What was learned from the existing code. What the team sets is part of the project's settings."""
+    one(pid)
+    with session() as s:
+        t = s.get(StyleTemplate, pid)
+    return {"learned": t.data if t else {}, "sha": t.sha[:10] if t else "", "at": t.at if t else None, "error": t.error if t else "", "job": job_view(last(pid, "style"))}
+
+
+@app.post("/api/projects/{pid}/style/learn")
+def learn_style(pid: int, u: User = Depends(admin)):
+    p = one(pid)
+    enqueue(pid, "style", "style")
+    audit(u, "started learning the code style", p.name)
+    return {}
+
+
 # ---- jobs ------------------------------------------------------------------------------------
 
 def job_title(j: Job) -> str:
     n = j.payload.get("number") or (j.payload.get("event") or {}).get("number")
-    return {"review": f"{'Prompt trial' if j.payload.get('trial') else 'Review'} of #{n}", "chat": f"Answer to a comment on #{n}", "likes": f"Reading likes on #{n}", "index": "Code graph",
+    return {"review": f"{'Prompt trial' if j.payload.get('trial') else 'Review'} of #{n}", "chat": f"Answer to a comment on #{n}", "likes": f"Reading likes on #{n}", "index": "Code graph", "style": "Learning the code style",
             "sync": f"Reading {str(j.payload.get('kind', '')).capitalize()}", "wiki": "Wiki update" if j.payload.get("sync") else "Wiki build"}.get(j.kind, j.kind)
 
 

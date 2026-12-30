@@ -20,14 +20,14 @@ class SandboxError(RuntimeError):
 
 
 def run_phase(phase: str, slug: str, run_id: int, work: Path, cfg: ProjectSettings) -> dict:
-    """`static` never runs code from the pull request. `dynamic` does, in a second container, so it cannot tamper with static results."""
+    """`static` never runs code from the pull request. `dynamic` does, in a second container, so it cannot tamper with static results. `learn` only reads the code before the change."""
     out, scratch = work / f"out-{phase}", work / f"scratch-{phase}"
     for d in (out, scratch):
         d.mkdir(exist_ok=True)
         d.chmod(0o777)  # the container user has its own uid
     image = cfg.sandbox.image or settings.default_image
     name = f"ai-review-{slug}-{run_id}-{phase}"
-    timeout = 1800 if phase == "static" else cfg.build.timeout * 6
+    timeout = 1800 if phase != "dynamic" else cfg.build.timeout * 6
     cmd = ["docker", "run", "--rm", "--name", name, "--label", f"ai-review.project={slug}", "--label", f"ai-review.run={run_id}",
            "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
            "--user", "10001:10001", "--pids-limit", "1024", "--cpus", str(cfg.sandbox.cpus),
