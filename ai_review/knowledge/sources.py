@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import io
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import PurePosixPath
@@ -13,6 +14,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .. import jobs, net
+from ..pace import Pace
 from ..providers.base import basic
 from ..schema import Knowledge
 from . import drawio
@@ -118,13 +120,14 @@ def problem(r: httpx.Response) -> str:
 class Site:
     """One Confluence or Jira. Cloud and Data Center differ in how they sign in, so the ways that fit are tried in turn."""
 
-    def __init__(self, product: str, url: str, user: str | None, token: str | None):
+    def __init__(self, product: str, url: str, user: str | None, token: str | None, per_minute: int = 300, patience: float = 20):
         self.product, self.name = product, product.capitalize()
         self.url = site_of(url, product)
         self.user, self.token = (user or "").strip(), (token or "").strip()
         self.cloud = bool(self.url) and httpx.URL(self.url).host.endswith(".atlassian.net")
         self.http = net.client(timeout=30, headers={"Accept": "application/json"})
         self.way: tuple[str, dict] | None = None  # the address and header that worked
+        self.pace = Pace(self.name, self.url, per_minute, patience)
 
     def ways(self):
         """(address, header) pairs. The token only goes to this site, or for Cloud to Atlassian's own gateway."""
@@ -153,7 +156,7 @@ class Site:
             raise SignInRefused(f"{self.name} Cloud needs the email of the Atlassian account that made the token. Enter it next to the token.")
         r = None
         for base, login in [self.way] if self.way else self.ways():
-            got = self.http.get(base + path, params=params or None, headers=login)
+            got = self.pace.send(lambda base=base, login=login: self.http.get(base + path, params=params or None, headers=login))
             if r is None or got.status_code not in (401, 403):
                 r = got
             if got.status_code not in (401, 403):
@@ -186,7 +189,8 @@ class Site:
             own = (url.scheme, url.host, url.port) == (home.scheme, home.host, home.port)
             if not own and not (self.cloud and url.scheme == "https" and url.host.endswith((".atlassian.com", ".atlassian.net"))):
                 break
-            with self.http.stream("GET", url, headers={"Accept": "*/*", **(login if own else {})}) as r:
+            ask = self.http.build_request("GET", url, headers={"Accept": "*/*", **(login if own else {})})
+            with closing(self.pace.send(lambda ask=ask: self.http.send(ask, stream=True))) as r:
                 if 300 <= r.status_code < 400 and r.headers.get("location"):
                     url = url.join(r.headers["location"])
                     if re.search(r"/log-?in\b|permissionViolation", url.path, re.I):
@@ -244,9 +248,11 @@ SHOWN = 1000  # rows under one node in the dashboard
 class Atlassian:
     """Works with Cloud and with Data Center, which differ in paths and paging."""
 
-    def __init__(self, cfg: Knowledge, secrets: dict):
+    def __init__(self, cfg: Knowledge, secrets: dict, patience: float = 20):
+        """`patience` is how many seconds it may wait for a server that takes no more requests for now."""
         self.cfg = cfg
-        self.wiki, self.tracker = (Site(x, url, secrets.get(f"{x}_email"), secrets.get(f"{x}_token")) for x, url in (("confluence", cfg.confluence_url), ("jira", cfg.jira_url)))
+        self.wiki, self.tracker = (Site(x, url, secrets.get(f"{x}_email"), secrets.get(f"{x}_token"), rate, patience)
+                                   for x, url, rate in (("confluence", cfg.confluence_url, cfg.confluence_rate), ("jira", cfg.jira_url, cfg.jira_rate)))
         self.no_epics = False
 
     def site(self, kind: str) -> Site:
@@ -300,7 +306,7 @@ class Atlassian:
             return
         path = f"/rest/api/space/{quote(key, safe='')}/content/page" if what == "space" else f"/rest/api/content/{node}/child/page"
         params = {"depth": "root"} if what == "space" else {}
-        for p in self.every(c, path, **params, limit=50 if full else 200, expand="children.page" + (",body.storage" if full else "")):
+        for p in self.every(c, path, **params, limit=50 if full else 200, expand="children.page" + (",children.attachment,body.storage" if full else "")):
             yield self._page(p)
 
     def _page(self, p: dict) -> Node:
@@ -373,7 +379,7 @@ class Atlassian:
             got = self.tracker.get(f"/rest/api/2/issue/{node}", missing_ok=True, fields=WHOLE)
             return self._issue(got) if got else None
         c = self.wiki
-        got = c.get(f"/api/v2/pages/{node}", missing_ok=True, **{"body-format": "storage"}) if c.cloud else c.get(f"/rest/api/content/{node}", missing_ok=True, expand="body.storage,children.page")
+        got = c.get(f"/api/v2/pages/{node}", missing_ok=True, **{"body-format": "storage"}) if c.cloud else c.get(f"/rest/api/content/{node}", missing_ok=True, expand="body.storage,children.page,children.attachment")
         return self._page(got) if got else None
 
     # -- the text
@@ -399,7 +405,8 @@ class Atlassian:
     def _page_doc(self, n: Node, trail: list[str]) -> Doc:
         html = ((n.raw or {}).get("body") or {}).get("storage", {}).get("value", "")
         soup, page = BeautifulSoup(html, "html.parser"), Parts(self, "confluence")
-        files = {n.id: self._files(n.id)}
+        held = ((n.raw or {}).get("children") or {}).get("attachment") or {}
+        files = {n.id: {} if held.get("size") == 0 else self._files(n.id)}  # half of all requests, if most pages have none
         used: set[str] = set()
         for m in soup.find_all("ac:structured-macro"):
             name = m.get("ac:name", "")
@@ -508,18 +515,24 @@ def included(modes: dict[str, str], node: str, trail: list[str]) -> bool:
     return next((modes[x] == "tree" for x in reversed(trail) if x in modes), False)
 
 
-def read(a: Atlassian, kind: str, picks: list, limit: int) -> tuple[dict[str, Doc], dict[str, str], bool]:
-    """The documents that these picks name, what is wrong with a pick, and whether the limit cut it short."""
+def read(a: Atlassian, kind: str, picks: list, limit: int, have: set[str] = frozenset(), save: Callable[[Doc], object] = lambda d: None) -> tuple[dict[str, Doc], dict[str, str], bool]:
+    """The documents that these picks name, what is wrong with a pick, and whether the limit cut it short.
+
+    Each goes to `save` as soon as it is read. Those in `have` were read before a stop, so they come back without their text.
+    """
     out: dict[str, Doc] = {}
     modes, notes, seen, cut = {p.node: p.mode for p in picks}, {}, set(), False
 
     def take(n: Node, trail: list[str]) -> None:
         if n.id in out:  # reached in two ways, such as by a query and through its project
             out[n.id].trail = [*(x for x in trail if x not in out[n.id].trail), *out[n.id].trail]
+        elif n.id in have and included(modes, n.id, trail):
+            out[n.id] = Doc(kind, n.id, n.title, "", trail=trail)
         elif n.page and included(modes, n.id, trail):
             jobs.checkpoint()
             jobs.progress(f"Reading {n.title}", len(out))
             d = out[n.id] = a.doc(kind, n, trail)
+            save(d)
             extra = f", {len(d.pictures)} picture{'s' if len(d.pictures) > 1 else ''}" if d.pictures else ""
             jobs.note(f"Read {n.title} ({len(d.text):,} characters{extra})." + (f" Not readable: {d.note}" if d.note else ""), "warning" if d.note else "info")
 

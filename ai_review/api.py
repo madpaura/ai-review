@@ -775,7 +775,7 @@ def job_view(j: Job | None, project: str = "") -> dict | None:
     if not j:
         return None
     state = {"pause": "pausing", "cancel": "cancelling"}.get(j.wish, "running") if j.status == "running" else "retrying" if j.status == "queued" and j.error else j.status
-    can = {"pause": j.kind == "wiki" and state in ("queued", "running", "retrying"), "resume": state in ("paused", "pausing"), "cancel": state in ("queued", "running", "retrying", "paused", "pausing"),
+    can = {"pause": j.kind in ("wiki", "sync") and state in ("queued", "running", "retrying"), "resume": state in ("paused", "pausing"), "cancel": state in ("queued", "running", "retrying", "paused", "pausing"),
            "retry": state in ("failed", "cancelled", "retrying") and j.kind != "chat"}
     return {"id": j.id, "kind": j.kind, "title": job_title(j), "project_id": j.project_id, "project": project, "state": state, "active": j.status in ("queued", "running"), "step": j.step, "done": j.done, "total": j.total,
             "error": j.error, "attempts": j.attempts, "at": j.created_at, "started": j.started_at, "finished": j.finished_at, "next_try": j.run_after if state == "retrying" else None, "can": [k for k, v in can.items() if v]}
@@ -815,7 +815,8 @@ def steer_job(jid: int, do: str = Path_(pattern="^(pause|resume|cancel|retry)$")
     if do == "retry" and jobs.now_please(jid):
         new = jid
     elif do == "retry":
-        new = enqueue(j.project_id, j.kind, j.key.split(":", 2)[2] if j.key else "", {**j.payload, **({"forced": True} if j.kind == "review" else {})})
+        goes_on = {"since": j.payload.get("since") or j.started_at.isoformat()} if j.kind in ("sync", "wiki") and j.started_at else {}
+        new = enqueue(j.project_id, j.kind, j.key.split(":", 2)[2] if j.key else "", {**j.payload, **goes_on, **({"forced": True} if j.kind == "review" else {})})
     elif not getattr(jobs, do)(jid):
         raise HTTPException(409, "This is no longer possible. The job has moved on.")
     else:
@@ -972,7 +973,7 @@ def get_picks(pid: int, kind: str = SERVICE, _: User = Depends(user)):
     with session() as s:
         rows = s.scalars(select(Pick).where(Pick.project_id == pid, Pick.kind == kind).order_by(Pick.id)).all()
         docs = s.execute(select(Source.external_id, Source.trail).where(Source.project_id == pid, Source.kind == kind)).all()
-    return {"set_up": bool(getattr(scope.of(p).knowledge, f"{kind}_url")), "job": job_view(job),
+    return {"set_up": bool(getattr(scope.of(p).knowledge, f"{kind}_url")), "job": job_view(job), "rate": getattr(scope.of(p).knowledge, f"{kind}_rate"),
             "picks": [{"node": x.node, "title": x.title or x.node, "trail": x.trail, "mode": x.mode, "note": x.note, "documents": sum(x.node == i or x.node in t for i, t in docs)} for x in rows]}
 
 

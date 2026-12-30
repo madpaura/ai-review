@@ -165,6 +165,8 @@ class Sandbox(Strict):
 class Knowledge(Strict):
     confluence_url: str = Field("", description="e.g. https://confluence.example.com or https://example.atlassian.net/wiki")
     jira_url: str = Field("", description="e.g. https://jira.example.com or https://example.atlassian.net")
+    confluence_rate: int = Field(300, ge=1, le=6000, description="The most that ai-review asks of Confluence. It slows down by itself when Confluence says so.")
+    jira_rate: int = Field(300, ge=1, le=6000, description="The most that ai-review asks of Jira. It slows down by itself when Jira says so.")
     max_documents: int = Field(1000, ge=1, le=20000, description="Counted for Confluence and Jira separately.")
     update: Literal["off", "weekly", "monthly"] = Field("weekly", description="How often the wiki reads what you picked in Confluence and Jira again and takes in what changed. Starts after the first build, which you start on the Wiki page.")
 

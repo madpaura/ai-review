@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
@@ -11,6 +12,7 @@ from .db import Pick, Project, PullRequest, Source, now, session
 from .knowledge import pictures, sources, wiki
 from .knowledge.sources import Atlassian
 from .llm import LLM, LLMUnavailable
+from .pace import LONGEST
 
 log = logging.getLogger(__name__)
 
@@ -31,18 +33,26 @@ def do_index(project_id: int) -> None:
     log.info("indexed project %s: %s", project_id, pipeline.index_project(project_id))
 
 
-def do_sync(project_id: int, kind: str) -> None:
-    """Read what was picked in Confluence or in Jira. Changed documents then wait for the next wiki build or update. No model is used."""
+def do_sync(project_id: int, kind: str, since: str = "") -> None:
+    """Read what was picked in Confluence or in Jira. Changed documents then wait for the next wiki build or update. No model is used.
+
+    Each document is kept as soon as it is read. After a pause or a failure the ones read since the start, at most a day ago, are
+    not read again. `since` is the start of the job that this one carries on.
+    """
     _, cfg, secrets, _ = pipeline.open_project(project_id)
-    a = Atlassian(cfg.knowledge, secrets)
+    a = Atlassian(cfg.knowledge, secrets, LONGEST * 2)
     with session() as s:
         picks = s.scalars(select(Pick).where(Pick.project_id == project_id, Pick.kind == kind).order_by(Pick.id)).all()
     if not a.site(kind).url or not picks:
         return jobs.note(f"Nothing is picked in {kind.capitalize()}.")
     jobs.progress(f"Opening {kind.capitalize()}", 0, 0)
-    docs, notes, cut = sources.read(a, kind, picks, cfg.knowledge.max_documents)
-    fresh = [wiki.add_source(project_id, d)[1] for d in docs.values()]
-    jobs.note(f"{kind.capitalize()}: {len(fresh)} documents, {sum(fresh)} new or changed.")
+    start = max(datetime.fromisoformat(since) if since else jobs.since(), now() - timedelta(days=1))
+    have, fresh = wiki.read_since(project_id, kind, start), []
+    if have:
+        jobs.note(f"{len(have)} documents were read before the stop. Going on with the others.")
+    docs, notes, cut = sources.read(a, kind, picks, cfg.knowledge.max_documents, have, lambda d: fresh.append(wiki.add_source(project_id, d)[1]))
+    wiki.set_trails(project_id, kind, {i: d.trail for i, d in docs.items()})
+    jobs.note(f"{kind.capitalize()}: {len(docs)} documents, {len(fresh)} read now, {sum(fresh)} of them new or changed.")
     if cut:
         jobs.note(f"There is more than the limit of {cfg.knowledge.max_documents} documents, so the rest was not read.", "warning")
         last = next(p for p in reversed(picks) if p.mode != "none")
@@ -50,16 +60,16 @@ def do_sync(project_id: int, kind: str) -> None:
     with session() as s:
         for p in s.scalars(select(Pick).where(Pick.id.in_([p.id for p in picks]))):
             p.note = notes.get(p.node, "")
-    log.info("project %s: %s documents from %s, %s new or changed", project_id, len(fresh), kind, sum(fresh))
+    log.info("project %s: %s documents from %s, %s new or changed", project_id, len(docs), kind, sum(fresh))
 
 
-def do_wiki(project_id: int, sync: bool = False) -> None:
+def do_wiki(project_id: int, sync: bool = False, since: str = "") -> None:
     """Build the wiki, or bring it up to date: only documents that are new or changed are read, one after another,
     since each builds on the pages before it."""
     failed, done = [], jobs.before()  # a paused build goes on from here
     for kind in ("confluence", "jira") if sync else ():
         try:
-            do_sync(project_id, kind)
+            do_sync(project_id, kind, since)
         except Exception as e:  # one being away does not hold up the other, or the documents that are here
             log.exception("reading %s failed", kind)
             failed.append(str(e))

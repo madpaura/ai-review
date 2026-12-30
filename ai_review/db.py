@@ -254,6 +254,7 @@ class Source(Base):
     def missing(self) -> str:
         return "; ".join(x for x in (self.note, self.unread) if x)
     updated_at: Mapped[datetime] = mapped_column(default=now)
+    read_at: Mapped[datetime | None]  # when Confluence or Jira was last asked for it
 
 
 class Pick(Base):
@@ -350,7 +351,7 @@ def init() -> None:
                                     ("groups", "settings", "JSON NOT NULL DEFAULT '{}'"),
                                     ("learnings", "kind", "VARCHAR(12) NOT NULL DEFAULT 'note'"),
                                     ("learnings", "finding_id", "INTEGER REFERENCES findings(id) ON DELETE SET NULL"),
-                                    ("sources", "trail", "JSON NOT NULL DEFAULT '[]'"), ("sources", "pictures", "JSON NOT NULL DEFAULT '[]'"), ("sources", "note", "TEXT NOT NULL DEFAULT ''"), ("sources", "unread", "TEXT NOT NULL DEFAULT ''"),
+                                    ("sources", "trail", "JSON NOT NULL DEFAULT '[]'"), ("sources", "pictures", "JSON NOT NULL DEFAULT '[]'"), ("sources", "note", "TEXT NOT NULL DEFAULT ''"), ("sources", "unread", "TEXT NOT NULL DEFAULT ''"), ("sources", "read_at", "TIMESTAMP"),
                                     ("server_settings", "images", "JSON NOT NULL DEFAULT '{}'"),
                                     ("jobs", "wish", "VARCHAR(8) NOT NULL DEFAULT ''"), ("jobs", "step", "TEXT NOT NULL DEFAULT ''"), ("jobs", "done", "INTEGER NOT NULL DEFAULT 0"), ("jobs", "total", "INTEGER NOT NULL DEFAULT 0"),
                                     ("jobs", "started_at", "TIMESTAMP"), ("jobs", "finished_at", "TIMESTAMP"), ("runs", "job_id", "INTEGER"), ("projects", "graph_branch", "TEXT NOT NULL DEFAULT ''")):

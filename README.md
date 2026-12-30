@@ -210,6 +210,12 @@ Documents are merged into topic pages with sources and checkable rules. Pages yo
 
 **Clearing** works at every level: tick a page or subtree and press **Remove from wiki**, remove one document, everything from Confluence or Jira, or the whole wiki. You see first what goes. Nothing changes in Confluence or Jira. Wiki pages that came only from removed documents are deleted. Pages that also rest on other documents are deleted and written again from those at the next update. Pages you edited stay, except when you clear the whole wiki. A removed subtree stays out of later reads until you add it again.
 
+### Rate limits
+
+ai-review asks Confluence and Jira at most 300 times a minute each. Change **Requests per minute** in the project's **Confluence** or **Jira** settings. A project's reads and the dashboard share that speed. When the server answers "too many requests", ai-review waits as long as the server says, then goes on more slowly. The job's log shows each longer wait. Data Center also tells how fast its limit refills, and ai-review keeps to that before the limit is reached.
+
+Every document is kept as soon as it is read. After a pause, a failure or a cancelled read, **Resume** or **Run again** goes on with the documents that are missing, for up to a day.
+
 ### Diagrams and pictures
 
 **draw.io** diagrams on Confluence pages, in Jira issues and in uploads are read directly: their parts, nesting, connections and labels become text. This needs no model.
@@ -226,7 +232,7 @@ The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. F
 
 ## Jobs
 
-Reviews, wiki builds, Confluence and Jira reads and code graph builds run as jobs. Each shows its status, a progress bar and a live log where you started it, and all of them are listed under **Activity** for a project, a group or everything. A job can be cancelled, and a failed or cancelled one run again. A wiki build can also be paused and goes on where it stopped. A job stops after the step it is in, such as one answer of the model, so this can take a moment. Failed jobs are tried up to three times, except for answers to comments. Logs are kept for 30 days.
+Reviews, wiki builds, Confluence and Jira reads and code graph builds run as jobs. Each shows its status, a progress bar and a live log where you started it, and all of them are listed under **Activity** for a project, a group or everything. A job can be cancelled, and a failed or cancelled one run again. A wiki build or a read of Confluence or Jira can also be paused and goes on where it stopped. A job stops after the step it is in, such as one answer of the model, so this can take a moment. Failed jobs are tried up to three times, except for answers to comments. Logs are kept for 30 days.
 
 ## Security
 
