@@ -165,10 +165,11 @@ def test_own_confluence_under_a_path_reads_every_page(server):
         if q.headers.get("authorization") != "Bearer pat":
             return None
         if q.url.path.endswith("/child/attachment"):
+            assert "/2/" in q.url.path  # page 1 says that it has none
             return httpx.Response(200, json={"results": []})
         assert q.url.path == "/confluence/rest/api/space/D/content/page"
         first = "start" not in q.url.params
-        return httpx.Response(200, json={"results": [{"id": "1" if first else "2", "title": "P", "children": {"page": {"size": 0}}, "body": {"storage": {"value": "<p>x</p>"}}, "_links": {"webui": "/display/D/P"}}],
+        return httpx.Response(200, json={"results": [{"id": "1" if first else "2", "title": "P", "children": {"page": {"size": 0}, "attachment": {"size": 0 if first else 1}}, "body": {"storage": {"value": "<p>x</p>"}}, "_links": {"webui": "/display/D/P"}}],
                                          "_links": {"context": "/confluence", **({"next": "/rest/api/space/D/content/page?start=1"} if first else {})}})
     docs = read_picks(server(answer, confluence_token="pat")(confluence="https://dev.example/confluence/"), "confluence", [Pick(node="space:D", mode="tree", trail=[], title="")], 100)[0]
     assert list(docs) == ["1", "2"] and docs["1"].url == "https://dev.example/confluence/display/D/P"

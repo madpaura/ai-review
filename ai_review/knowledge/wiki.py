@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from datetime import datetime
 
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
@@ -53,16 +54,30 @@ def add_source(project_id: int, doc: Doc) -> tuple[int, bool]:
             return 0, False
         row = s.scalar(select(Source).where(Source.project_id == project_id, Source.kind == doc.kind, Source.external_id == doc.external_id))
         if row:
-            row.trail = doc.trail
+            row.trail, row.read_at = doc.trail, now()
         if row and row.digest == digest and row.status == "compiled":
             return row.id, False
         if not row:
-            row = Source(project_id=project_id, kind=doc.kind, external_id=doc.external_id, trail=doc.trail)
+            row = Source(project_id=project_id, kind=doc.kind, external_id=doc.external_id, trail=doc.trail, read_at=now())
             s.add(row)
         row.pictures, row.note, row.unread = doc.pictures, doc.note, ""
         row.title, row.text, row.url, row.digest, row.status, row.updated_at = doc.title, doc.text, doc.url, digest, "new", now()
         s.flush()
         return row.id, True
+
+
+def read_since(project_id: int, kind: str, since: datetime) -> set[str]:
+    with session() as s:
+        return set(s.scalars(select(Source.external_id).where(Source.project_id == project_id, Source.kind == kind, Source.read_at >= since)))
+
+
+def set_trails(project_id: int, kind: str, trails: dict[str, list[str]]) -> None:
+    """Once all is read it is known where each document lies, also if several picks lead to it."""
+    with session() as s:
+        alone(s, project_id)
+        for row in s.scalars(select(Source).where(Source.project_id == project_id, Source.kind == kind)):
+            if row.external_id in trails and row.trail != trails[row.external_id]:
+                row.trail = trails[row.external_id]
 
 
 def pick(project_id: int, kind: str, node: str, title: str, trail: list[str], mode: str) -> None:

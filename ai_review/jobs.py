@@ -76,6 +76,12 @@ def before() -> int:
         return s.scalar(select(Job.done).where(Job.id == _job.get(), Job.total > 0)) or 0
 
 
+def since() -> datetime:
+    """When the job started, also if it was paused or tried again after that. Now, outside a job."""
+    with session() as s:
+        return s.scalar(select(Job.started_at).where(Job.id == _job.get())) or now()
+
+
 # ---- the queue -------------------------------------------------------------------------------
 
 def enqueue(project_id: int, kind: str, key: str = "", payload: dict | None = None) -> int:

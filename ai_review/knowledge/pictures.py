@@ -19,6 +19,7 @@ from sqlalchemy import select
 from .. import jobs, net
 from ..db import Picture, ServerSettings, Source, session
 from ..llm import LLM, LLMUnavailable
+from ..pace import LONGEST
 from ..schema import Images, LlmServer, ProjectSettings
 from ..security import unseal
 from .sources import Atlassian
@@ -129,7 +130,7 @@ class Reader:
     """Puts text in the place of the pictures of a document."""
 
     def __init__(self, project_id: int, cfg: ProjectSettings, secrets: dict):
-        self.pid, self.site = project_id, Atlassian(cfg.knowledge, secrets)
+        self.pid, self.site = project_id, Atlassian(cfg.knowledge, secrets, LONGEST * 2)
         self.im, held = setup()
         self.key, self.llm = held.get("docling", ""), eyes(project_id, cfg)
 
