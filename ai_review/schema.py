@@ -164,11 +164,9 @@ class Sandbox(Strict):
 
 class Knowledge(Strict):
     confluence_url: str = Field("", description="e.g. https://confluence.example.com or https://example.atlassian.net/wiki")
-    confluence_spaces: list[str] = Field(default_factory=list, description="Space keys, one per line.")
     jira_url: str = Field("", description="e.g. https://jira.example.com or https://example.atlassian.net")
-    jira_jql: str = Field("", description="Issues to add to the wiki, e.g. project = FW AND labels = design")
-    max_documents: int = Field(300, ge=1, le=5000)
-    update: Literal["off", "weekly", "monthly"] = Field("weekly", description="How often the wiki reads Confluence and Jira again and takes in what changed. Starts after the first build, which you start on the Wiki page.")
+    max_documents: int = Field(1000, ge=1, le=20000, description="Counted for Confluence and Jira separately.")
+    update: Literal["off", "weekly", "monthly"] = Field("weekly", description="How often the wiki reads what you picked in Confluence and Jira again and takes in what changed. Starts after the first build, which you start on the Wiki page.")
 
 
 class Prompts(Strict):
@@ -191,6 +189,23 @@ class LlmServer(Strict):
     price_output: float = Field(0, ge=0, description="USD per million tokens.")
 
 
+class Images(Strict):
+    """How pictures in Confluence and Jira become text. Nothing is read until one of the two addresses is set."""
+    base_url: str = Field("", description="An OpenAI-compatible server with a model that can see, such as Qwen-VL on vLLM or Ollama, e.g. http://10.0.0.5:8000/v1")
+    model: str = Field("", max_length=200, description="The model's id on that server, e.g. Qwen/Qwen3-VL-32B-Instruct")
+    docling_url: str = Field("", description="Optional. A Docling server that reads words and tables first, which helps the model with small text, e.g. http://docling:5001")
+    check_certificate: bool = Field(True, description="Turn this off only for servers on a network you trust.")
+    price_input: float = Field(0, ge=0, description="USD per million tokens.")
+    price_output: float = Field(0, ge=0, description="USD per million tokens.")
+
+    @field_validator("base_url", "docling_url")
+    @classmethod
+    def address(cls, v: str) -> str:
+        if v and not re.match(r"https?://[^/\s]+", v):
+            raise ValueError("must start with http:// or https://")
+        return v.rstrip("/")
+
+
 class ProjectSettings(Strict):
     review: Review = Field(default_factory=Review)
     comments: Comments = Field(default_factory=Comments)
@@ -205,6 +220,7 @@ class ProjectSettings(Strict):
     prompts: Prompts = Field(default_factory=Prompts)
     custom: list[Custom] = Field(default_factory=list, description="Any other tool that writes SARIF.")
     api_url: str = Field("", description="API address for GitHub Enterprise or Bitbucket Data Center.")
+    branch: str = Field("", max_length=200, description="Branch the code graph is built from. Empty follows the repository's default branch.")
     monthly_budget_usd: float = Field(100, ge=0, description="The model stops for the month at this spend. 0 means no limit. Models outside Claude need their prices under Server settings.")
 
 

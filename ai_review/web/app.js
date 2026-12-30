@@ -179,11 +179,12 @@ async function deleteProject(p) {
   if (location.hash === "#/projects") await render(); else location.hash = "#/projects";
 }
 async function runsPage(q, group, project) {
-  const d = await api("/runs?" + scopeOf(group, project));
-  const state = h("select", { onchange: () => sift() }, [["", "All results"], ["pass", "Passed"], ["fail", "Needs changes"], ["failed", "Failed"], ["running", "Running"], ["trial", "Prompt trials"]].map(([v, t]) => h("option", { value: v }, t))), words = h("input", { type: "search", placeholder: "Title, number or author", oninput: () => sift() }), none = h("p", { hidden: true }, "No review matches.");
+  const [d, jobs] = await Promise.all([api("/runs?" + scopeOf(group, project)), api("/jobs?" + scopeOf(group, project))]), active = jobs.filter(j => j.kind === "review" && (j.active || j.state === "paused"));
+  const state = h("select", { onchange: () => sift() }, [["", "All results"], ["pass", "Passed"], ["fail", "Needs changes"], ["failed", "Failed"], ["cancelled", "Cancelled"], ["running", "Running"], ["trial", "Prompt trials"]].map(([v, t]) => h("option", { value: v }, t))), words = h("input", { type: "search", placeholder: "Title, number or author", oninput: () => sift() }), none = h("p", { hidden: true }, "No review matches.");
   const kindOf = r => r.status === "done" ? r.verdict : r.status, rows = d.runs.map(r => ({ r, text: `#${r.number} ${r.title} ${r.author} ${r.project}`.toLowerCase() }));
   const sift = () => { let n = 0; for (const x of rows) n += !(x.el.hidden = !(!state.value || kindOf(x.r) === state.value) || !words.value.toLowerCase().split(/\s+/).every(w => x.text.includes(w))); none.hidden = n > 0; };
-  return [h("p", { class: "sub" }, d.waiting ? `${plural(d.waiting, "job")} waiting.` : "The queue is empty."),
+  return [h("p", { class: "sub" }, d.waiting ? `${plural(d.waiting, "job")} waiting. ` : "The queue is empty. ", link(`${project ? `#/projects/${project}` : group != null ? `#/groups/${group}` : "#"}/activity`, "All activity and logs")),
+    active.slice(0, 5).map(j => jobCard(project ? j : { ...j, title: `${j.title}, ${j.project}` }, { then: refresh })),
     project && me.role === "admin" && h("div", { class: "bar" }, h("button", { onclick: act(() => startReview(project)) }, "Review a pull request"), d.runs.length > 0 && h("button", { class: "danger", onclick: act(() => clearReviews(projectOf(project))) }, "Clear reviews")),
     d.failed.length > 0 && h("details", { class: "card" }, h("summary", {}, "Recent failed jobs"), d.failed.map(f => h("p", { class: "wrap" }, h("strong", {}, cap(f.kind)), ` ${project ? "" : f.project + ", "}${when(f.at)}: ${f.error}`))),
     h("section", { class: "card" }, d.runs.length ? [h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Find"), words), h("label", { class: "f" }, h("span", {}, "Result"), state)), table(["Pull request", !project && "Project", "Result", "Open findings", "#Took", "When"].filter(Boolean), rows.map(x => { const r = x.r; return x.el = h("tr", {},
@@ -217,7 +218,7 @@ async function runPage(q, id) {
   const by = st => r.findings.filter(f => f.status === st).sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
   const open = by("open"), closed = [...by("dismissed"), ...by("silenced"), ...by("fixed")];
   return [pageTitle(`#${r.number} ${r.title}`), h("p", { class: "sub" }, `${r.project}, ${r.author}, ${when(r.at)}, commit `, h("code", {}, r.sha.slice(0, 10)), " ", r.url && h("a", { href: r.url, rel: "noreferrer" }, "Open the pull request")),
-    h("p", {}, runState(r)), r.trial && h("div", { class: "notice" }, "This was a trial of prompts. Nothing was posted to the pull request, and it does not count in the metrics."), s.silent && h("div", { class: "notice" }, "Silent mode was on, so nothing was posted to the pull request."), r.error && h("div", { class: "notice" }, r.error), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
+    h("p", {}, runState(r)), r.trial && h("div", { class: "notice" }, "This was a trial of prompts. Nothing was posted to the pull request, and it does not count in the metrics."), s.silent && h("div", { class: "notice" }, "Silent mode was on, so nothing was posted to the pull request."), r.error && h("div", { class: "notice" }, r.error), r.job && (r.job.active && r.status === "running" ? jobCard(r.job, { then: refresh }) : h("p", { class: "small" }, link(`#/jobs/${r.job.id}`, "Log of this review"))), (s.notes || []).map(n => h("div", { class: "notice" }, n)),
     s.since && h("p", {}, h("strong", {}, "Since the ", link(`#/runs/${s.since.run}`, "last review"), ": "), `${s.since.fixed} fixed, ${s.since.new.length} new, ${s.since.open} still open.`),
     s.summary && h("section", { class: "card" }, h("h2", {}, "Summary"), md(s.summary), h("p", {}, h("strong", {}, "Risk: "), `${s.risk}. ${s.risk_reason}`), h("p", { class: "small" }, `About ${s.review_minutes} minutes for a person.${s.reviewers?.length ? ` Suggested reviewers: ${s.reviewers.join(", ")}.` : ""}`)),
     s.requirements?.length > 0 && h("section", { class: "card" }, h("h2", {}, "Requirements"), table(["Requirement", "Status", "Note"], s.requirements.map(x => h("tr", {}, h("td", {}, x.item), h("td", {}, cap(x.status)), h("td", {}, x.note))))),
@@ -252,7 +253,7 @@ function groupGeneral(id) {
 const WORDS = { group_settings: "Follow the group's settings", silent: "Silent mode", since_last: "What changed since the last review", describe: "Write the title and description", noise: "Suggest silencing noisy rules", lines: "Comment length (lines)", code: "Show code examples", tone: "Tone", learn: "Learn from agreed and liked comments", summary_lines: "Summary length (lines)", risk: "Risk and review time", requirements: "Requirements not met", wiki_rules: "Wiki rules", callers: "Callers not updated", memory: "Memory fitment", questions: "Questions for the author", walkthrough: "Walkthrough of the files", more_findings: "Other findings",
   races: "Shared data races", dma: "Cache and DMA safety", data_cache: "Data cache", cache_line: "Cache line (bytes)", atomic_bytes: "Largest atomic access (bytes)", multi_core: "Several cores share memory", lock_functions: "Lock and unlock functions", dma_transmit: "DMA transmit functions", dma_receive: "DMA receive functions", cache_clean: "Cache clean functions", cache_invalidate: "Cache invalidate functions", ai: "Use the AI model", on_push: "Review every push", drafts: "Review drafts", verify: "Double-check findings", inline_from: "Comment inline from", max_inline: "Inline comments, at most", ignore: "Ignored paths", trigger: "Chat name", max_diff_lines: "Lines to review, at most",
   max_lines: "Pull request size limit", require_ticket: "Require a Jira ticket", leaks: "Memory leaks", misra: "MISRA C", max_complexity: "Complexity limit", dependencies: "Vulnerable dependencies", command: "Build command", defines: "Compiler flags", include_dirs: "Include folders", elf: "ELF file",
-  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", check_certificate: "Check the server's certificate", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", jira_jql: "Jira query (JQL)",
+  warn_pct: "Warn at (% full)", fail_pct: "Fail at (% full)", max_growth_bytes: "TCM growth limit (bytes)", reserve_pct: "ITCM to keep free (%)", profile: "Cycle profile", entry: "Entry function", dma_reaches_dtcm: "DMA can reach DTCM", base_url: "Server address", key_type: "Send the key as", fallback: "Allow a fallback model", check_certificate: "Check the server's certificate", provider: "Provider", price_input: "Input price", price_output: "Output price", review: "Review", chat: "Chat", wiki: "Wiki writing", confluence_url: "Confluence address", jira_url: "Jira address", docling_url: "Docling address",
   max_documents: "Documents, at most", update: "Update the wiki", image: "Container image", cpus: "CPUs", memory_mb: "Memory (MB)", run_fork_code: "Run code from forks", api_url: "Server address", monthly_budget_usd: "Monthly model budget (USD)", custom: "Commands", timeout: "Time limit (seconds)" };
 const OPTION = { 0: "Automatic", anthropic: "Claude", openai: "OpenAI", compatible: "OpenAI-compatible server", bearer: "Bearer token (standard)", x_api_key: "x-api-key header", natural: "Natural, like a colleague", direct: "Direct", teaching: "Teaching" };
 const LONG = /guidelines|command$/;
@@ -274,7 +275,7 @@ function control(name, sc, value, root) {
 // The settings pages of a project. Those with a list show these fields; an unlisted field goes where its section says.
 const CONNECT = { host: "Git repo", webhook: "Webhook", confluence: "Confluence", jira: "Jira", model: "Language model" };
 const SECTIONS = { review: "What to review and post", comments: "Comments and summary", features: "Optional features", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki updates", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
-const FIELDS = { confluence: ["knowledge.confluence_url", "knowledge.confluence_spaces"], jira: ["knowledge.jira_url", "knowledge.jira_jql"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
+const FIELDS = { confluence: ["knowledge.confluence_url"], jira: ["knowledge.jira_url"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
 const checkList = rs => h("section", { class: "card", role: "status" }, h("h2", {}, "Connections"), table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message)))));
 // A password box for a value the server holds but never sends back, with a way to remove it.
 function secretBox(input, label, saved, removable = true) {
@@ -327,6 +328,15 @@ async function serverPage() {
 }
 const sideNav = (label, items) => h("nav", { class: "card side", "aria-label": label }, items.map(([title, links]) => [title && h("h3", {}, title), h("ul", { class: "list" }, links.map(([href, text, on]) => h("li", {}, h("a", { href, "aria-current": on ? "page" : null }, text))))]));
 const serverFrame = kids => [h("p", { class: "sub" }, "This applies to every project."), kids];
+async function picturesPage() {
+  const d = await api("/images"), fs = Object.fromEntries(Object.entries(d.schema.properties).map(([n, sc]) => [n, control(n, sc, d.settings[n], d.schema)])), out = h("div", { id: "checks" });
+  const key = (n, label) => secretBox(h("input", { type: "password", autocomplete: "new-password" }), label, d.keys[n]), vision = key("vision", "Key for the vision model, if it needs one"), docling = key("docling", "Key for Docling, if it needs one");
+  const save = () => api("/images", "PUT", { settings: Object.fromEntries(Object.entries(fs).map(([n, f]) => [n, f.get()])), keys: { vision: vision.get(), docling: docling.get() } });
+  return serverFrame([h("form", { "data-guard": true, onsubmit: act(async () => { await save(); await render(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, "Pictures"),
+      h("p", { class: "small" }, "Architecture drawings and other pictures in Confluence and Jira become text for the wiki. They are sent only to the servers you enter here, never to the language model that reviews code. draw.io diagrams need none of this."),
+      h("div", { class: "fields" }, fs.base_url.el, fs.model.el, vision.el, fs.docling_url.el, docling.el, fs.check_certificate.el, fs.price_input.el, fs.price_output.el)),
+      h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: act(async () => { await save(); const r = await api("/images/test", "POST"); await render(); $("#checks")?.replaceChildren(checkList([r])); }) }, "Save and test"))), out]);
+}
 async function certificatesPage(q) { const url = q.get("address") || ""; return serverFrame([certificateCard(await api("/certificates"), url, !!url)]); }
 
 const RIGHTS = { github: "GitHub: Contents read. Pull requests, Issues and Commit statuses read and write.", bitbucket_cloud: "Bitbucket Cloud: a repository access token with Repositories read and Pull requests write. For an Atlassian account token, enter email:token.", bitbucket_dc: "Bitbucket Data Center: an HTTP access token with repository write." };
@@ -363,8 +373,8 @@ function connections(p, llm) {
   return {
     host: p.secrets.token || p.secrets.app_id ? [WORKS, `${p.repo} on ${HOST[p.provider]}`] : [NEEDS, `${p.repo} on ${HOST[p.provider]}. It has no login yet.`],
     webhook: p.last_event ? [WORKS, `Last event ${when(p.last_event)}`] : [NEEDS, "No event has arrived yet. Add the webhook to the repository."],
-    confluence: !k.confluence_url ? ["", "Not set up. Optional."] : k.confluence_spaces.length ? [WORKS, `Spaces: ${k.confluence_spaces.join(", ")}`] : [NEEDS, "No spaces are listed, so nothing is read."],
-    jira: k.jira_url ? [WORKS, k.jira_jql ? "Linked tickets, and issues for the wiki" : "Linked tickets"] : ["", "Not set up. Optional."],
+    confluence: !k.confluence_url ? ["", "Not set up. Optional."] : p.picked.confluence ? [WORKS, `${plural(p.picked.confluence, "place")} picked for the wiki`] : [NEEDS, "Nothing is picked yet. Do that on the Wiki page, under Confluence."],
+    jira: k.jira_url ? [WORKS, p.picked.jira ? `Linked tickets, and ${plural(p.picked.jira, "place")} picked for the wiki` : "Linked tickets"] : ["", "Not set up. Optional."],
     model: !p.settings.review.ai ? ["", "Off. Reviews use the tools alone."] : key ? [WORKS, p.settings.review.model || llm.settings.model || llm.default_model] : [NEEDS, "The server has no key for the model. Add it under Server settings."],
   };
 }
@@ -415,7 +425,7 @@ async function settingsPage(q, id, at, group = false) {
       if (group) return groupGeneral(id);
       const name = h("input", { value: p.name, required: true, maxLength: 120 }), team = groupPicker(p.group_id), on = h("input", { type: "checkbox", checked: p.enabled, id: "on" });
       return [page("", h("div", { class: "fields" }, field("Name", name), field("Group", team, "Its settings apply where this project sets nothing itself. A project that leaves its group keeps the settings it has."), h("div", { class: "field check" }, on, h("label", { htmlFor: "on" }, "Review pull requests"))), () => ({ name: name.value.trim(), group_id: +team.value || null, enabled: on.checked })),
-        h("section", { class: "card" }, h("h2", {}, "Code graph"), h("p", {}, p.indexed ? `Built from commit ${p.indexed}. It updates when a pull request is merged.` : "Not built yet."), h("button", { onclick: act(async () => { await api(`/projects/${id}/index`, "POST"); toast("Indexing the code."); }) }, "Rebuild code graph")),
+        h("section", { class: "card" }, h("h2", {}, "Code graph"), h("p", {}, p.indexed ? `Built from commit ${p.indexed}. It updates when a pull request is merged. ` : "Not built yet. ", link(`#/projects/${id}/graph`, "Choose its branch or rebuild it"))),
         h("section", { class: "card" }, h("h2", {}, "Clear reviews"), h("p", {}, "Deletes this project's reviews, findings and statistics. Its settings, wiki and preferences stay."), h("button", { class: "danger", onclick: act(() => clearReviews(p)) }, "Clear reviews")),
         h("section", { class: "card" }, h("h2", {}, "Delete project"), h("p", {}, "Deletes the project with everything ai-review holds about it. The repository is not touched."), h("button", { class: "danger", onclick: act(() => deleteProject(p)) }, "Delete project"))];
     },
@@ -430,8 +440,8 @@ async function settingsPage(q, id, at, group = false) {
           !fresh && h("button", { onclick: act(async () => { if (ask("Make a new secret? Events are refused until you enter it at your Git host.")) { newSecret = { id: p.id, secret: (await api(`/projects/${id}/webhook-secret`, "POST")).webhook_secret }; await render(); } }) }, "Make a new secret")),
         h("form", { class: "card", "data-guard": true, onsubmit: act(async () => { if (!own.get()) throw new Error("Type a secret first."); await save({ secrets: { webhook_secret: own.get().trim() } }); await render(); toast("Saved."); }) }, own.el, h("p", {}, h("button", {}, "Save this secret")))];
     },
-    confluence() { const f = fields(FIELDS.confluence), l = login("confluence", "Your own Confluence server: a personal access token made in Confluence itself, with the user name left empty. Confluence Cloud: an API token from id.atlassian.com, and the email of that account."); return page("Pages from these spaces go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "confluence"); },
-    jira() { const f = fields(FIELDS.jira), l = login("jira", "Your own Jira server: a personal access token made in Jira itself, with the user name left empty. Jira Cloud: an API token from id.atlassian.com, and the email of that account."); return page("Reviews read the ticket a pull request names. Issues the query finds also go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "jira"); },
+    confluence() { const f = fields(FIELDS.confluence), l = login("confluence", "Your own Confluence server: a personal access token made in Confluence itself, with the user name left empty. Confluence Cloud: an API token from id.atlassian.com, and the email of that account."); return page(["What goes into the wiki is picked on the ", link(`#/projects/${id}/wiki/confluence`, "Wiki page, under Confluence"), "."], h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "confluence"); },
+    jira() { const f = fields(FIELDS.jira), l = login("jira", "Your own Jira server: a personal access token made in Jira itself, with the user name left empty. Jira Cloud: an API token from id.atlassian.com, and the email of that account."); return page(["Reviews read the ticket a pull request names. What goes into the wiki is picked on the ", link(`#/projects/${id}/wiki/jira`, "Wiki page, under Jira"), "."], h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "jira"); },
     model() { const f = fields(FIELDS.model); return page(["The provider, address and key are set once for all projects, under ", link("#/settings", "Server settings"), `. The default model is ${sch.default_model}.`], h("div", { class: "fields" }, f.el), () => ({ settings: f.get() }), "model"); },
     custom() { const f = fields([".custom"]); return page("Any command in your container that writes a SARIF file, such as a commercial analyzer.", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); },
     prompts() {
@@ -461,35 +471,153 @@ async function settingsList(id) {
     h("section", { class: "card" }, h("h2", {}, "Project"), h("ul", { class: "list rows" }, row("general", "General", ABOUT.general)))];
 }
 
+// ---- jobs: what runs now, how far it is, its log, and the buttons to steer it --------------------
+const STATE = { queued: ["", "Waiting"], running: ["warn", "Running"], pausing: ["warn", "Pausing after this step"], paused: ["warn", "Paused"], cancelling: ["warn", "Cancelling after this step"], retrying: ["warn", "Failed, will try again"], done: ["pass", "Done"], failed: ["fail", "Failed"], cancelled: ["", "Cancelled"] };
+const jobState = j => mark(...STATE[j.state]);
+const took = j => j.started ? secs((new Date((j.finished || new Date().toISOString().slice(0, -1)) + "Z") - new Date(j.started + "Z")) / 1000) : "";
+const clock = t => new Date(t + "Z").toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+// Keeps itself up to date while the job is at work. `then` runs once when it ends or pauses.
+function jobCard(job, { open = false, then = null, heading = "h2" } = {}) {
+  let j = job, seen = 0, timer;
+  const head = h("div", { class: "head" }), fill = h("i"), bar = h("div", { class: "meter big", role: "progressbar", "aria-label": job.title }, fill), line = h("p", { class: "small", role: "status" }), wrong = h("div", { class: "notice", hidden: true });
+  const lines = h("ol", { class: "log" }), log = h("details", { open: open || job.active || job.state === "failed" }, h("summary", {}, "Log"), lines), el = h("section", { class: "card job" }, head, bar, line, wrong, log);
+  const steer = (what, text) => h("button", { onclick: act(async () => { if (what === "cancel" && !ask(`Cancel "${j.title}"?${j.kind === "wiki" ? " Pages written so far stay, and the other documents keep waiting." : ""}`)) return; const r = await api(`/jobs/${j.id}/${what}`, "POST"); if (r.id !== j.id || what === "resume") return render(); await look(); }) }, text);
+  const draw = () => {
+    head.replaceChildren(h(heading, {}, j.title), jobState(j), h("span", { class: "buttons" }, isAdmin() ? [["pause", "Pause"], ["resume", "Resume"], ["cancel", "Cancel"], ["retry", j.state === "retrying" ? "Try now" : "Run again"]].filter(([k]) => j.can.includes(k)).map(x => steer(...x)) : []));
+    const known = j.total > 0, pct = j.state === "done" ? 100 : known ? Math.min(100, Math.round(100 * j.done / j.total)) : 0;
+    bar.hidden = j.state === "queued" || (!known && !j.active); bar.classList.toggle("busy", j.active && !known); bar.classList.toggle("bad", j.state === "failed"); fill.style.width = known || j.state === "done" ? pct + "%" : "";
+    known || j.state === "done" ? bar.setAttribute("aria-valuenow", pct) : bar.removeAttribute("aria-valuenow");
+    line.textContent = [known && `${pct}%, ${j.done} of ${j.total}`, !known && j.done > 0 && `${j.done} so far`, j.active && j.step, j.state === "queued" && "Waiting for a free worker", j.next_try && `Next try ${when(j.next_try)}`, took(j) && (j.finished || j.active) && `${j.finished ? "Took" : "Running for"} ${took(j)}`, `Started ${when(j.started || j.at)}`].filter(Boolean).join(". ") + ".";
+    wrong.hidden = !j.error; wrong.textContent = j.error;
+  };
+  const look = async () => {
+    clearTimeout(timer);
+    const was = j.active, d = await api(`/jobs/${job.id}?after=${seen}`); j = d;
+    const low = lines.scrollHeight - lines.scrollTop - lines.clientHeight < 40;
+    for (const x of d.log) { seen = x.id; lines.append(h("li", { class: x.level }, h("time", {}, clock(x.at)), h("span", {}, x.level === "info" ? "" : cap(x.level) + ": ", x.text))); }
+    if (!lines.children.length) lines.append(h("li", { class: "none" }, "Nothing yet.")); else if (lines.children.length > 1) lines.querySelector(".none")?.remove();
+    draw(); if (low) lines.scrollTop = lines.scrollHeight;
+    if (was && !j.active && then) return then(j);
+    if (j.active) timer = setTimeout(() => el.isConnected && look().catch(() => { timer = setTimeout(() => el.isConnected && look().catch(() => {}), 10000); }), 2000);
+  };
+  draw(); setTimeout(() => look().catch(x => { line.textContent = x.message; }));
+  return el;
+}
+const refresh = () => { if (clean) render(); }; // typed text is not thrown away
+async function activityPage(q, group, project) {
+  const box = h("div"), here = location.hash, only = h("select", { onchange: () => draw() }, [["", "Everything"], ["now", "Running, waiting or paused"], ["failed", "Failed"], ["wiki", "Wiki builds"], ["sync", "Confluence and Jira reads"], ["index", "Code graph"], ["review", "Reviews"], ["chat", "Comments"]].map(([v, t]) => h("option", { value: v }, t)));
+  let all = await api("/jobs?" + scopeOf(group, project));
+  const draw = () => {
+    const v = only.value, rows = all.filter(j => !v || (v === "now" ? ["queued", "running", "pausing", "cancelling", "retrying", "paused"].includes(j.state) : v === "failed" ? ["failed", "retrying"].includes(j.state) : j.kind === v || (v === "chat" && j.kind === "likes")));
+    box.replaceChildren(rows.length ? table(["Job", !project && "Project", "Status", "Now", "#Took", "When"].filter(Boolean), rows.map(j => h("tr", {}, h("td", {}, link(`#/jobs/${j.id}`, j.title)), !project && h("td", {}, link(`#/projects/${j.project_id}`, j.project)), h("td", {}, jobState(j)),
+      h("td", { class: "wrap small" }, j.error || (j.active ? [j.total > 0 && `${j.done} of ${j.total}. `, j.step] : "")), h("td", { class: "num" }, took(j)), h("td", { class: "nowrap" }, when(j.at))))) : h("p", {}, "Nothing here."));
+  };
+  const again = () => setTimeout(async () => { if (location.hash !== here || !box.isConnected) return; try { all = await api("/jobs?" + scopeOf(group, project)); draw(); } catch { /* the next try may work */ } again(); }, 4000);
+  draw(); again();
+  return [h("p", { class: "sub" }, "Everything ai-review does in the background, with its log. Logs are kept for 30 days."), h("section", { class: "card" }, h("div", { class: "bar" }, h("label", { class: "f" }, h("span", {}, "Show"), only)), box)];
+}
+async function jobPage(q, id) {
+  const here = place, j = await api("/jobs/" + id); Object.assign(here, { project: j.project_id, tab: "activity", trail: [[`#/projects/${j.project_id}/activity`, "Activity"], ["", j.title]] });
+  return [jobCard(j, { open: true, then: refresh })];
+}
+
+// ---- wiki ------------------------------------------------------------------------------------
+const WIKI = [["", "Pages"], ["confluence", "Confluence"], ["jira", "Jira"], ["files", "Files"]], NAME = { confluence: "Confluence", jira: "Jira" };
+const wikiNav = (id, at) => h("nav", { class: "pills", "aria-label": "Wiki" }, WIKI.map(([k, t]) => h("a", { href: `#/projects/${id}/wiki${k && "/" + k}`, "aria-current": k === at ? "page" : null }, t)));
+const costOf = b => b.cost == null ? `about ${Math.round(b.tokens / 1000).toLocaleString()}K tokens` : `about $${Math.max(b.cost, 0.01).toFixed(2)}`;
+const DOC = { new: ["warn", "Waiting"], compiled: ["pass", "In the wiki"], failed: ["fail", "Failed"] };
+// What leaves the wiki, in words, before a person agrees.
+const loss = d => [`${plural(d.documents, "document")} will leave the wiki.`, d.deleted && `${plural(d.deleted, "wiki page")} written only from there will be deleted.`, d.rewritten && `${plural(d.rewritten, "wiki page")} that also ${d.rewritten === 1 ? "rests" : "rest"} on other documents will be deleted too, and written again from those at the next wiki update.`, d.kept && `${plural(d.kept, "page")} edited by a person will stay, so check ${d.kept === 1 ? "it" : "them"} yourself.`].filter(Boolean).join("\n");
+function docTable(rows, admin) {
+  return table(["Document", "Status", "#Length", ""], rows.map(s => h("tr", {}, h("td", { class: "wrap" }, link(`#/projects/${s.project}/wiki/doc/${s.id}`, s.title), s.note && h("div", { class: "small" }, s.note)), h("td", {}, mark(...DOC[s.status])), h("td", { class: "num" }, s.size.toLocaleString()),
+    h("td", {}, admin && h("button", { class: "link", "aria-label": `Remove ${s.title}`, onclick: act(async () => { if (ask(`Remove ${s.title}?\n\n${loss(await api(`/sources/${s.id}?dry=true`, "DELETE"))}`)) { await api("/sources/" + s.id, "DELETE"); await render(); toast("Removed."); } }) }, "Remove")))));
+}
+const waits = (id, b) => b.waiting > 0 && !["queued", "running"].includes(b.job?.state) && h("div", { class: "notice" }, `${plural(b.waiting, "document")} ${b.waiting === 1 ? "waits" : "wait"} for the next wiki update. `, link(`#/projects/${id}/wiki`, b.built_at ? "Update the wiki" : "Build the wiki"));
+
 async function wikiPage(q, id) {
-  const d = await api(`/projects/${id}/wiki`), admin = me.role === "admin", cur = d.pages.find(p => p.slug === q.get("page")) || d.pages[0], edit = q.get("edit");
+  const d = await api(`/projects/${id}/wiki`), admin = isAdmin(), cur = d.pages.find(p => p.slug === q.get("page")) || d.pages[0], edit = q.get("edit");
   const go = (page, e) => (location.hash = `#/projects/${id}/wiki?page=${encodeURIComponent(page)}${e ? "&edit=1" : ""}`);
-  const file = h("input", { type: "file", multiple: true, accept: ".pdf,.docx,.html,.htm,.md,.txt,.rst,.adoc,.csv,.json,.yaml,.yml" });
-  const upload = act(async () => { for (const f of file.files) { const fd = new FormData(); fd.append("file", f); await api(`/projects/${id}/documents`, "POST", fd); } toast("Added. The documents wait for the next wiki update."); await render(); });
   const editor = p => { const t = h("input", { value: p.title, required: true }), b = h("textarea", { class: "code tall", value: p.body }), r = h("textarea", { value: p.rules.join("\n") }), l = h("input", { type: "checkbox", id: "lock", checked: true });
-    return h("form", { class: "card", onsubmit: act(async () => { const slug = p.slug || t.value; await api(`/projects/${id}/wiki/${encodeURIComponent(slug)}`, "PUT", { title: t.value, body: b.value, rules: r.value.split("\n").filter(x => x.trim()), locked: l.checked }); go(p.slug || ""); }) }, h("label", { class: "f" }, h("span", {}, "Title"), t), h("label", { class: "f" }, h("span", {}, "Text (Markdown)"), b), h("label", { class: "f" }, h("span", {}, "Rules that reviews enforce, one per line"), r), h("div", { class: "field check" }, l, h("label", { htmlFor: "lock" }, "Keep my version"), h("p", { class: "small" }, "The model will not rewrite this page.")), h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: () => history.back() }, "Cancel"))); };
-  const b = d.build, busy = b.job && ["queued", "running"].includes(b.job.status), cost = b.cost == null ? `about ${Math.round(b.tokens / 1000).toLocaleString()}K tokens` : `about $${Math.max(b.cost, 0.01).toFixed(2)}`;
-  const build = act(async () => { if (ask(`${b.built_at ? "Update" : "Build"} the wiki from ${plural(b.waiting, "document")}? The model use is ${cost}. This is an estimate.`)) { await api(`/projects/${id}/build-wiki`, "POST"); await render(); } });
-  const here = location.hash; if (busy && !edit) setTimeout(() => { if (location.hash === here && !file.files.length) render(); }, 4000);
-  const status = h("div", { role: "status" }, h("p", {}, h("strong", {}, busy ? (b.job.kind === "sync" ? "Reading Confluence and Jira." : `Writing the wiki. ${plural(b.waiting, "document")} left.`) : b.built_at ? `Last updated ${when(b.built_at)}.` : "The wiki is not built yet."),
-      !busy && (b.waiting ? ` ${plural(b.waiting, "document")} waiting, ${cost} to take in.` : b.built_at ? " Everything is in." : " Add files or read Confluence and Jira, then build it."),
-      !busy && b.built_at && (b.next ? ` Next automatic update: ${when(b.next)}.` : b.every === "off" ? " Automatic updates are off." : "")),
-    b.job?.error && b.job.status !== "done" && h("div", { class: "notice" }, `The last ${b.job.kind === "sync" ? "read of Confluence and Jira" : "wiki update"} did not finish: ${b.job.error}${busy ? " It will be tried again." : ""}`));
+    return h("form", { class: "card", "data-guard": true, onsubmit: act(async () => { const slug = p.slug || t.value; await api(`/projects/${id}/wiki/${encodeURIComponent(slug)}`, "PUT", { title: t.value, body: b.value, rules: r.value.split("\n").filter(x => x.trim()), locked: l.checked }); clean = true; go(p.slug || ""); }) }, h("label", { class: "f" }, h("span", {}, "Title"), t), h("label", { class: "f" }, h("span", {}, "Text (Markdown)"), b), h("label", { class: "f" }, h("span", {}, "Rules that reviews enforce, one per line"), r), h("div", { class: "field check" }, l, h("label", { htmlFor: "lock" }, "Keep my version"), h("p", { class: "small" }, "The model will not rewrite this page.")), h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), h("button", { type: "button", onclick: () => history.back() }, "Cancel"))); };
+  const b = d.build, j = b.job, held = j && (j.active || j.state === "paused");
+  const build = act(async () => { if (ask(`${b.built_at ? "Update" : "Build"} the wiki from ${plural(b.waiting, "document")}${b.pictures ? ` and ${plural(b.pictures, "picture")}` : ""}? The model use is ${costOf(b)}. This is an estimate.`)) { await api(`/projects/${id}/build-wiki`, "POST"); await render(); } });
   const names = Object.fromEntries(d.sources.map(s => [s.id, s]));
-  return [h("p", { class: "sub" }, "The model writes it from your documents, Confluence and Jira, once per project and then only for what changed. Reviews read it and never change it."),
-    h("div", { class: "card" }, status, admin && h("div", { class: "bar" }, (b.waiting > 0 || !b.built_at) && h("button", { class: "main", disabled: busy || !b.waiting, onclick: build }, b.built_at ? "Update wiki" : "Build wiki"), b.remote && h("button", { disabled: busy, onclick: act(async () => { await api(`/projects/${id}/sync`, "POST"); await render(); }) }, "Read Confluence and Jira"), h("button", { onclick: () => go("", 1) }, "Write a page")),
-      admin && h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Add design documents, user guides or notes"), file), h("button", { onclick: upload }, "Add files")),
-      d.sources.length > 0 && h("details", {}, h("summary", {}, plural(d.sources.length, "document")), table(["Document", "From", "Status", "#Length", ""], d.sources.map(s => h("tr", {}, h("td", { class: "wrap" }, s.url ? h("a", { href: s.url, rel: "noreferrer" }, s.title) : s.title), h("td", {}, cap(s.kind)), h("td", {}, { new: "Waiting", compiled: "In the wiki", failed: "Failed" }[s.status]), h("td", { class: "num" }, s.size.toLocaleString()), h("td", {}, h("button", { class: "link", onclick: act(async () => { if (ask(`Remove ${s.title}? Pages written from it stay.`)) { await api("/sources/" + s.id, "DELETE"); await render(); } }) }, "Remove"))))))),
+  return [wikiNav(id, ""), h("p", { class: "sub" }, "The model writes it from your files and what you pick in Confluence and Jira, once per project and then only for what changed. Reviews read it and never change it."),
+    h("div", { class: "card" }, h("p", {}, h("strong", {}, j?.active ? "The model is writing the wiki." : b.built_at ? `Last updated ${when(b.built_at)}.` : d.pages.length ? "The wiki is only partly built." : "The wiki is not built yet."),
+        j?.active ? " Pages appear here when it is done." : b.waiting ? ` ${plural(b.waiting, "document")}${b.pictures ? ` with ${plural(b.pictures, "unread picture")}` : ""} waiting, ${costOf(b)} to take in.` : b.built_at ? " Everything is in." : " Add files or pick pages from Confluence or Jira, then build it.",
+        b.built_at && !held && (b.next ? ` Next automatic update: ${when(b.next)}.` : b.every === "off" ? " Automatic updates are off." : "")),
+      b.unread > 0 && h("p", { class: "small" }, `${plural(b.unread, "document")} ${b.unread === 1 ? "has" : "have"} pictures or diagrams that could not be read. The reason is next to each document. `, admin && h("button", { class: "link small", onclick: act(async () => { const r = await api(`/projects/${id}/read-pictures`, "POST"); await render(); toast(r.documents ? `${plural(r.documents, "document")} will be read again at the next update.` : "Read Confluence or Jira again to retry these."); }) }, "Try them again")),
+      admin && h("div", { class: "bar last" }, (b.waiting > 0 || !b.built_at) && !held && h("button", { class: "main", disabled: !b.waiting, onclick: build }, b.built_at ? "Update wiki" : "Build wiki"), h("button", { onclick: () => go("", 1) }, "Write a page"),
+        (d.pages.length > 0 || d.sources.length > 0) && h("button", { class: "danger", onclick: act(async () => { if (ask(`Clear the whole wiki?\n\nAll ${plural(d.pages.length, "page")}, also those you wrote or edited, ${plural(d.sources.length, "document")} and everything you picked are removed here. Confluence and Jira are not touched.`)) { await api(`/projects/${id}/clear-wiki`, "POST"); go(""); await render(); toast("The wiki is empty."); } }) }, "Clear wiki"))),
+    j && (held || j.error || j.state === "cancelled" ? jobCard(j, { then: refresh }) : h("p", { class: "small" }, link(`#/jobs/${j.id}`, `Log of the last ${b.built_at ? "update" : "build"}`))),
     edit ? editor(q.get("page") && cur ? cur : { slug: "", title: "", body: "", rules: [] }) : !d.pages.length ? h("div", { class: "card" }, "No pages yet.") :
       h("div", { class: "split" }, h("nav", { class: "card" }, h("ul", { class: "list" }, d.pages.map(p => h("li", {}, h("button", { class: "link", "aria-current": p === cur ? "page" : null, onclick: () => go(p.slug) }, p.title))))),
         h("article", { class: "card" }, pageTitle(cur.title), h("p", { class: "small" }, `Updated ${when(cur.at)}.${cur.locked ? " Edited by a person, so the model leaves it alone." : ""}`), md(cur.body), cur.rules.length > 0 && [h("h3", {}, "Rules that reviews enforce"), h("ul", {}, cur.rules.map(r => h("li", {}, inlineMd(r))))],
-          cur.sources.length > 0 && h("p", { class: "small" }, "Sources: " + cur.sources.map(i => names[i]?.title || "removed document").join(", ")), admin && h("div", { class: "bar" }, h("button", { onclick: () => go(cur.slug, 1) }, "Edit"), h("button", { class: "danger", onclick: act(async () => { if (ask(`Delete the page ${cur.title}?`)) { await api(`/projects/${id}/wiki/${cur.slug}`, "DELETE"); go(""); await render(); } }) }, "Delete"))))];
+          cur.sources.length > 0 && h("p", { class: "small" }, "Sources: ", cur.sources.map((i, n) => [n ? ", " : "", names[i] ? link(`#/projects/${id}/wiki/doc/${i}`, names[i].title) : "removed document"])), admin && h("div", { class: "bar" }, h("button", { onclick: () => go(cur.slug, 1) }, "Edit"), h("button", { class: "danger", onclick: act(async () => { if (ask(`Delete the page ${cur.title}?`)) { await api(`/projects/${id}/wiki/${cur.slug}`, "DELETE"); go(""); await render(); } }) }, "Delete"))))];
+}
+async function filesPage(q, id) {
+  const here = place, d = await api(`/projects/${id}/wiki`), docs = d.sources.filter(s => s.kind === "upload").map(s => ({ ...s, project: id }));
+  here.trail = [[`#/projects/${id}/wiki`, "Wiki"], ["", "Files"]];
+  const file = h("input", { type: "file", multiple: true, accept: ".pdf,.docx,.drawio,.svg,.xml,.html,.htm,.md,.txt,.rst,.adoc,.csv,.json,.yaml,.yml" });
+  const upload = act(async () => { for (const f of file.files) { const fd = new FormData(); fd.append("file", f); await api(`/projects/${id}/documents`, "POST", fd); } await render(); toast("Added. The documents wait for the next wiki update."); });
+  return [wikiNav(id, "files"), waits(id, d.build), h("section", { class: "card" }, h("h2", {}, "Files"), isAdmin() && h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, "Add design documents, user guides, draw.io diagrams or notes"), file), h("button", { onclick: upload }, "Add files")), docs.length ? docTable(docs, isAdmin()) : h("p", {}, "No files yet."))];
+}
+async function docPage(q, id, sid) {
+  const here = place, d = await api("/sources/" + sid), back = `#/projects/${id}/wiki/${d.kind === "upload" ? "files" : d.kind}`;
+  here.trail = [[`#/projects/${id}/wiki`, "Wiki"], [back, NAME[d.kind] || "Files"], ["", d.title]];
+  return [pageTitle(d.title), h("p", { class: "sub" }, `As the model reads it. Read ${when(d.at)}. `, d.url && h("a", { href: d.url, rel: "noreferrer" }, `Open in ${NAME[d.kind]}`)), d.note && h("div", { class: "notice" }, d.note), h("article", { class: "card doc" }, d.text)];
 }
 
+// The Confluence or Jira tree, read one level at a time. What is open and ticked stays while the page is redrawn.
+const trees = {};
+function siteTree(id, kind) {
+  const st = trees[`${id}:${kind}`] ||= { open: new Set(), ticked: new Map() }, root = h("div", { class: "site", role: "group", "aria-label": `${NAME[kind]} tree` }), count = h("span", { class: "small", role: "status" });
+  const tell = () => (count.textContent = st.ticked.size ? `${st.ticked.size} ticked` : "Nothing ticked");
+  const load = async (box, node, trail) => {
+    box.replaceChildren(h("p", { class: "small" }, `Asking ${NAME[kind]}…`));
+    try {
+      const d = await api(`/projects/${id}/browse/${kind}?node=${encodeURIComponent(node)}`);
+      box.replaceChildren(d.rows.length ? h("ul", {}, d.rows.map(r => row(r, trail))) : h("p", { class: "small" }, node ? "Nothing below." : `This login sees no ${kind === "jira" ? "projects" : "spaces"}.`), ...(d.more ? [h("p", { class: "small" }, `Only the first ${d.rows.length} are shown.${kind === "jira" ? " Use a query for the others." : " Pick the page above to take all of them."}`)] : []));
+    } catch (x) { box.replaceChildren(h("div", { class: "notice" }, x.message)); }
+  };
+  const row = (r, trail) => {
+    const box = h("div", { class: "below", hidden: true }), key = r.id, tick = h("input", { type: "checkbox", id: "t-" + Math.random().toString(36).slice(2), checked: st.ticked.has(key), onchange: () => { tick.checked ? st.ticked.set(key, { node: key, title: r.title, trail }) : st.ticked.delete(key); tell(); } });
+    const flip = on => { box.hidden = !on; b?.setAttribute("aria-expanded", on); on ? st.open.add(key) : st.open.delete(key); if (on && !box.childNodes.length) load(box, key, [...trail, key]); };
+    const b = r.below ? h("button", { type: "button", class: "twist", "aria-expanded": "false", "aria-label": `Show what is in ${r.title}`, onclick: () => flip(box.hidden) }) : h("span", { class: "twist none" });
+    if (r.below && st.open.has(key)) flip(true);
+    const state = [r.status && mark(...DOC[r.status]), r.mode === "none" && mark("", "Left out"), !r.status && r.mode && r.mode !== "none" && mark("", "Picked"), r.inside > 0 && h("span", { class: "small" }, `${r.inside} below added`)];
+    return h("li", {}, h("div", { class: "line" }, r.below ? b : h("span", { class: "gap" }), tick, h("label", { htmlFor: tick.id }, r.title), !["page", "space", "project", "group"].includes(r.type) && h("span", { class: "small" }, r.type), state, r.url && h("a", { class: "small open", href: r.url, rel: "noreferrer", target: "_blank", "aria-label": `Open ${r.title} in ${NAME[kind]}` }, "Open")), box);
+  };
+  const all = h("input", { type: "checkbox", id: "deep", checked: true }), items = () => { if (!st.ticked.size) throw new Error("Tick a row first."); return [...st.ticked.values()]; };
+  const add = act(async () => { await api(`/projects/${id}/picks/${kind}`, "POST", { items: items(), mode: all.checked ? "tree" : "one" }); st.ticked.clear(); await render(); toast("Picked. It is being read now."); });
+  const drop = act(async () => { const what = items(), url = `/projects/${id}/clear/${kind}`; if (!ask(`Remove ${what.length === 1 ? what[0].title : plural(what.length, "ticked row")}, with everything below, from the wiki?\n\n${loss(await api(url, "POST", { items: what, dry: true }))}\nNothing changes in ${NAME[kind]}.`)) return; await api(url, "POST", { items: what }); st.ticked.clear(); await render(); toast("Removed from the wiki."); });
+  load(root, "", []); tell();
+  return [root, h("div", { class: "bar act" }, h("button", { class: "main", onclick: add }, "Add to wiki"), h("button", { class: "danger", onclick: drop }, "Remove from wiki"), h("div", { class: "field check" }, all, h("label", { htmlFor: "deep" }, "Add with everything below")), count)];
+}
+const sitePage = kind => async (q, id) => {
+  const here = place, name = NAME[kind], [d, w] = await Promise.all([api(`/projects/${id}/picks/${kind}`), api(`/projects/${id}/wiki`)]), admin = isAdmin(), docs = w.sources.filter(s => s.kind === kind).map(s => ({ ...s, project: id })), url = `/projects/${id}/clear/${kind}`;
+  here.trail = [[`#/projects/${id}/wiki`, "Wiki"], ["", name]];
+  const query = h("input", { placeholder: "project = FW AND labels = design", maxLength: 600, required: true }), j = d.job;
+  const remove = p => act(async () => { const items = [{ node: p.node, title: p.title, trail: p.trail }]; if (ask(`Remove ${p.title} from the wiki?\n\n${loss(await api(url, "POST", { items, dry: true }))}\nNothing changes in ${name}.`)) { await api(url, "POST", { items }); await render(); toast("Removed from the wiki."); } });
+  return [wikiNav(id, kind), waits(id, w.build), !d.set_up && h("div", { class: "notice" }, `${name} is not set up. `, admin && link(`#/projects/${id}/settings/${kind}`, "Add its address and token")),
+    j && (j.active || j.error || ["paused", "cancelled"].includes(j.state) ? jobCard(j, { then: refresh }) : h("p", { class: "small" }, `Last read ${when(j.finished || j.at)}. `, link(`#/jobs/${j.id}`, "Log"))),
+    d.set_up && admin && h("section", { class: "card" }, h("h2", {}, `Pick from ${name}`), h("p", { class: "small" }, "Tick a row and add it to the wiki. With everything below, ", kind === "jira" ? "issues" : "pages", " added there later are taken in too. Reading uses no language model."), siteTree(id, kind)),
+    d.set_up && admin && kind === "jira" && h("form", { class: "card", onsubmit: act(async () => { const x = query.value.trim(); await api(`/projects/${id}/picks/jira`, "POST", { items: [{ node: "query:" + x, title: x, trail: [] }] }); await render(); toast("Picked. It is being read now."); }) }, h("h2", {}, "Or add issues by a query"), h("div", { class: "bar last" }, h("label", { class: "f grow" }, h("span", {}, "JQL"), query), h("button", {}, "Add to wiki"))),
+    h("section", { class: "card" }, h("h2", {}, "Picked"), d.picks.length ? table(["Place", "What", "#Documents", ""], d.picks.map(p => h("tr", {}, h("td", { class: "wrap" }, p.title, p.note && h("div", { class: "small" }, mark("fail", p.note))), h("td", {}, p.node.startsWith("query:") ? "What the query finds" : { tree: "With everything below", one: "Alone", none: "Left out" }[p.mode]), h("td", { class: "num" }, p.mode === "none" ? "" : p.documents),
+        h("td", {}, admin && (p.mode === "none" ? h("button", { class: "link", "aria-label": `Include ${p.title} again`, onclick: act(async () => { await api(`/projects/${id}/picks/${kind}`, "POST", { items: [{ node: p.node, title: p.title, trail: p.trail }] }); await render(); }) }, "Include again") : h("button", { class: "link", "aria-label": `Remove ${p.title}`, onclick: remove(p) }, "Remove")))))) : h("p", {}, "Nothing is picked yet."),
+      admin && h("div", { class: "bar last" }, d.set_up && d.picks.length > 0 && !j?.active && h("button", { onclick: act(async () => { await api(`/projects/${id}/sync/${kind}`, "POST"); await render(); }) }, `Read ${name} again`), (d.picks.length > 0 || docs.length > 0) && h("button", { class: "danger", onclick: act(async () => { if (ask(`Remove everything from ${name}?\n\n${loss(await api(url, "POST", { dry: true }))}\nWhat you picked is forgotten. Nothing changes in ${name}.`)) { await api(url, "POST", {}); await render(); toast("Removed from the wiki."); } }) }, `Remove everything from ${name}`))),
+    docs.length > 0 && h("details", { class: "card" }, h("summary", {}, plural(docs.length, "document")), docTable(docs, admin))];
+};
+
 async function graphPage(q, id) {
-  const d = await api(`/projects/${id}/graph?q=${encodeURIComponent(q.get("q") || "")}`), s = h("input", { value: q.get("q") || "", type: "search" });
+  const d = await api(`/projects/${id}/graph?q=${encodeURIComponent(q.get("q") || "")}`), s = h("input", { value: q.get("q") || "", type: "search" }), j = d.job;
   const go = n => (location.hash = `#/projects/${id}/graph?q=${encodeURIComponent(n)}`), refs = l => l.length ? l.map((x, i) => [i ? ", " : "", h("button", { class: "link", onclick: () => go(x.name) }, x.name), h("span", { class: "small" }, ` ${x.path}:${x.line}`)]) : "None found";
-  return [h("p", { class: "sub" }, d.nodes ? `${d.nodes.toLocaleString()} files and symbols, ${d.edges.toLocaleString()} links.` : "Not indexed yet. Use Rebuild code graph under Settings, General."),
+  // The names come from the Git host, so the rest of the page does not wait for them.
+  const pick = h("select", {}, h("option", { value: d.branch }, d.branch || "The repository's default branch")), note = h("p", { class: "small" }, "Pull requests into another branch are still compared with that branch.");
+  if (isAdmin()) api(`/projects/${id}/branches`).then(b => { const v = pick.value; pick.replaceChildren(h("option", { value: "" }, `Default branch${b.default ? ` (${b.default})` : ""}`), ...(v && !b.branches.includes(v) ? [h("option", { value: v }, `${v} (no longer there)`)] : []), ...b.branches.map(x => h("option", { value: x }, x))); pick.value = v; }).catch(x => (note.textContent = `The branches could not be read: ${x.message}`));
+  return [h("p", { class: "sub" }, d.nodes ? [`${d.nodes.toLocaleString()} files and symbols, ${d.edges.toLocaleString()} links`, d.built_from && [", from ", h("strong", {}, d.built_from)], d.sha && [" at ", h("code", {}, d.sha)], "."] : "Not built yet."),
+    isAdmin() && h("form", { class: "card", onsubmit: act(async () => { await api(`/projects/${id}/branch`, "PUT", { branch: pick.value }); await render(); toast("Building the code graph."); }) }, h("div", { class: "bar last" }, h("label", { class: "f grow" }, h("span", {}, "Branch"), pick), h("button", { disabled: j?.active }, d.nodes ? "Save and rebuild" : "Save and build")), note),
+    j && (j.active || j.error || j.state === "cancelled" ? jobCard(j, { then: refresh }) : h("p", { class: "small" }, `Last built ${when(j.finished || j.at)}. `, link(`#/jobs/${j.id}`, "Log"))),
     h("form", { class: "bar", onsubmit: e => { e.preventDefault(); go(s.value); } }, h("label", { class: "f grow" }, h("span", {}, "Find a function, type or macro"), s), h("button", {}, "Find")),
     q.get("q") ? h("section", { class: "card" }, d.hits.length ? d.hits.map(n => h("div", { class: "finding" }, h("div", { class: "head" }, h("strong", {}, n.name), h("span", { class: "small" }, n.kind), h("code", {}, `${n.path}:${n.line}`)), h("pre", {}, n.signature), h("p", {}, h("strong", {}, "Used by: "), refs(n.callers)), h("p", {}, h("strong", {}, "Uses: "), refs(n.callees)))) : h("p", {}, "No symbol has this in its name."))
       : d.groups.length > 0 && h("section", { class: "card" }, h("h2", {}, "Groups of closely linked code"), table(["Main symbols", "Files", "#Size"], d.groups.map(g => h("tr", {}, h("td", {}, g.symbols.slice(0, 8).map((x, i) => [i ? ", " : "", h("button", { class: "link", onclick: () => go(x) }, x)])), h("td", { class: "wrap small" }, g.files.slice(0, 6).join(", ")), h("td", { class: "num" }, g.size)))))];
@@ -534,14 +662,14 @@ const inGroup = (tab, fn) => (q, id, ...a) => { if (+id) groupOf(id); place = { 
 const inProject = (tab, fn) => (q, id, ...a) => { projectOf(id); place = { project: +id, tab }; return fn(q, id, ...a); };
 const server = (tab, fn) => (q, ...a) => { place = { name: "Server settings", tab }; return fn(q, ...a); };
 const whole = fn => (q, id) => fn(q, null, id); // for pages that take (group, project)
-const ROUTES = [[/^\/$/, top("", overview)], [/^\/runs$/, top("runs", runsPage)], [/^\/projects$/, top("projects", projectsPage)], [/^\/projects\/new$/, top("projects", newProject)],
-  [/^\/groups\/(\d+)$/, inGroup("", overview)], [/^\/groups\/(\d+)\/runs$/, inGroup("runs", runsPage)], [/^\/groups\/(\d+)\/projects$/, inGroup("projects", projectsPage)], [/^\/groups\/([1-9]\d*)\/settings(?:\/(\w+))?$/, inGroup("settings", groupPage)],
-  [/^\/projects\/(\d+)$/, inProject("", whole(overview))], [/^\/projects\/(\d+)\/runs$/, inProject("runs", whole(runsPage))], [/^\/projects\/(\d+)\/wiki$/, inProject("wiki", wikiPage)], [/^\/projects\/(\d+)\/graph$/, inProject("graph", graphPage)], [/^\/projects\/(\d+)\/preferences$/, inProject("preferences", preferences)], [/^\/projects\/(\d+)\/settings(?:\/(\w+))?$/, inProject("settings", settingsPage)],
-  [/^\/runs\/(\d+)$/, top("runs", runPage)], [/^\/account$/, q => { place = { name: "Your account" }; return accountPage(q); }], [/^\/users$/, server("users", peoplePage)], [/^\/settings$/, server("settings", serverPage)], [/^\/settings\/certificates$/, server("settings/certificates", certificatesPage)]];
+const ROUTES = [[/^\/$/, top("", overview)], [/^\/runs$/, top("runs", runsPage)], [/^\/activity$/, top("activity", activityPage)], [/^\/jobs\/(\d+)$/, top("activity", jobPage)], [/^\/projects$/, top("projects", projectsPage)], [/^\/projects\/new$/, top("projects", newProject)],
+  [/^\/groups\/(\d+)$/, inGroup("", overview)], [/^\/groups\/(\d+)\/runs$/, inGroup("runs", runsPage)], [/^\/groups\/(\d+)\/activity$/, inGroup("activity", activityPage)], [/^\/groups\/(\d+)\/projects$/, inGroup("projects", projectsPage)], [/^\/groups\/([1-9]\d*)\/settings(?:\/(\w+))?$/, inGroup("settings", groupPage)],
+  [/^\/projects\/(\d+)$/, inProject("", whole(overview))], [/^\/projects\/(\d+)\/runs$/, inProject("runs", whole(runsPage))], [/^\/projects\/(\d+)\/wiki$/, inProject("wiki", wikiPage)], [/^\/projects\/(\d+)\/wiki\/confluence$/, inProject("wiki", sitePage("confluence"))], [/^\/projects\/(\d+)\/wiki\/jira$/, inProject("wiki", sitePage("jira"))], [/^\/projects\/(\d+)\/wiki\/files$/, inProject("wiki", filesPage)], [/^\/projects\/(\d+)\/wiki\/doc\/(\d+)$/, inProject("wiki", docPage)], [/^\/projects\/(\d+)\/activity$/, inProject("activity", whole(activityPage))], [/^\/projects\/(\d+)\/graph$/, inProject("graph", graphPage)], [/^\/projects\/(\d+)\/preferences$/, inProject("preferences", preferences)], [/^\/projects\/(\d+)\/settings(?:\/(\w+))?$/, inProject("settings", settingsPage)],
+  [/^\/runs\/(\d+)$/, top("runs", runPage)], [/^\/account$/, q => { place = { name: "Your account" }; return accountPage(q); }], [/^\/users$/, server("users", peoplePage)], [/^\/settings$/, server("settings", serverPage)], [/^\/settings\/certificates$/, server("settings/certificates", certificatesPage)], [/^\/settings\/pictures$/, server("settings/pictures", picturesPage)]];
 const pageTitle = text => h("h2", { class: "page" }, text);
-const PAGES = [["", "Overview"], ["runs", "Reviews"], ["wiki", "Wiki"], ["graph", "Code graph"], ["preferences", "Team preferences"], ["settings", "Settings"]];
-const SERVER = [["settings", "Language model"], ["settings/certificates", "Certificates"], ["users", "People"]];
-const isAdmin = () => me.role === "admin", tabsOf = (project, group) => project ? PAGES.filter(([k]) => k !== "settings" || isAdmin()) : [["", "Overview"], ["runs", "Reviews"], ["projects", "Projects"], ...(group > 0 && isAdmin() ? [["settings", "Settings"]] : [])];
+const PAGES = [["", "Overview"], ["runs", "Reviews"], ["wiki", "Wiki"], ["graph", "Code graph"], ["activity", "Activity"], ["preferences", "Team preferences"], ["settings", "Settings"]];
+const SERVER = [["settings", "Language model"], ["settings/pictures", "Pictures"], ["settings/certificates", "Certificates"], ["users", "People"]];
+const isAdmin = () => me.role === "admin", tabsOf = (project, group) => project ? PAGES.filter(([k]) => k !== "settings" || isAdmin()) : [["", "Overview"], ["runs", "Reviews"], ["activity", "Activity"], ["projects", "Projects"], ...(group > 0 && isAdmin() ? [["settings", "Settings"]] : [])];
 // The top of a page: the way back, the name of the place, and the pages it has.
 function drawTop() {
   const { project, group, tab, name, trail = [] } = place, p = project && tree.projects.find(x => x.id === project), g = p ? p.group_id : group, inG = tree.groups.find(x => x.id === g);

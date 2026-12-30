@@ -195,3 +195,21 @@ with db.session() as s:
 """
     env = {"PATH": "/usr/bin", "AI_REVIEW_DATA_DIR": str(tmp_path), "AI_REVIEW_DATABASE_URL": f"sqlite:///{f}"}
     subprocess.run([sys.executable, "-c", code], check=True, env=env, cwd=db.__file__.rsplit("/", 2)[0])
+
+
+def test_typed_spaces_and_queries_become_picks(tmp_path):
+    f = tmp_path / "old.db"
+    with sqlite3.connect(f) as s:
+        s.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY, slug VARCHAR(60) UNIQUE, name VARCHAR(120), provider VARCHAR(20), repo VARCHAR(200), enabled BOOLEAN, settings JSON, secrets TEXT, created_at DATETIME, graph_sha VARCHAR(40))")
+        s.execute("""INSERT INTO projects VALUES (1, 'a', 'A', 'github', 'a/b', 1, '{"knowledge": {"confluence_spaces": ["DES"], "jira_jql": "project = FW", "jira_url": "https://j.example"}}', '', '2026-01-01 00:00:00', '')""")
+    code = """
+from ai_review import db, scope
+from sqlalchemy import select
+db.init(); db.init()
+with db.session() as s:
+    p = s.scalar(select(db.Project))
+    assert p.settings == {"knowledge": {"jira_url": "https://j.example"}} and scope.of(p)
+    assert [(x.kind, x.node, x.mode) for x in s.scalars(select(db.Pick).order_by(db.Pick.id))] == [("confluence", "space:DES", "tree"), ("jira", "query:project = FW", "tree")]
+"""
+    env = {"PATH": "/usr/bin", "AI_REVIEW_DATA_DIR": str(tmp_path), "AI_REVIEW_DATABASE_URL": f"sqlite:///{f}"}
+    subprocess.run([sys.executable, "-c", code], check=True, env=env, cwd=db.__file__.rsplit("/", 2)[0])

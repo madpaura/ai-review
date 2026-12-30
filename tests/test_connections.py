@@ -4,8 +4,9 @@ import pytest
 from test_groups import c, project  # noqa: F401
 
 from ai_review import net
-from ai_review.db import Project, session
+from ai_review.db import Pick, Project, session
 from ai_review.knowledge.sources import Atlassian, SignInRefused, site_of
+from ai_review.knowledge.sources import read as read_picks
 from ai_review.providers.address import clone_url, read
 from ai_review.providers.base import basic
 from ai_review.schema import Knowledge
@@ -138,25 +139,36 @@ def test_cloud_tokens_with_scopes_go_through_the_gateway(server):
             return httpx.Response(200, json={"cloudId": "abc-1"})
         if q.url.host != "api.atlassian.com" or q.headers.get("authorization") != login:
             return None
-        assert q.url.path.startswith("/ex/confluence/abc-1/wiki/api/v2/")
-        if q.url.path.endswith("/spaces"):
-            return httpx.Response(200, json={"results": [{"id": "9"}]})
-        first = "cursor" not in q.url.params
-        page = {"id": "1" if first else "2", "title": "P", "body": {"storage": {"value": "<p>x</p>"}}, "_links": {"webui": "/spaces/DES/pages/1"}}
-        return httpx.Response(200, json={"results": [page], "_links": {"next": "/wiki/api/v2/spaces/9/pages?cursor=n"} if first else {}})
-    a = server(answer, confluence_email="kim@example.com", confluence_token="scoped")(confluence="https://x.atlassian.net/wiki/home", confluence_spaces=["DES"])
-    assert a.check_confluence() == "Connected. Can read DES."
-    docs = a.confluence()
-    assert [d.external_id for d in docs] == ["1", "2"] and docs[0].url == "https://x.atlassian.net/wiki/spaces/DES/pages/1"
+        path = q.url.path.removeprefix("/ex/confluence/abc-1/wiki/api/v2")
+        if path == "/spaces":
+            return httpx.Response(200, json={"results": [{"id": "9", "key": "DES", "name": "Design"}]})
+        if path.endswith("/attachments"):
+            return httpx.Response(200, json={"results": []})
+        page = lambda i: {"id": i, "title": f"P{i}", "body": {"storage": {"value": "<p>x</p>"}}, "_links": {"webui": f"/spaces/DES/pages/{i}"}}  # noqa: E731
+        if path == "/spaces/9/pages":
+            first = "cursor" not in q.url.params
+            return httpx.Response(200, json={"results": [page("1" if first else "2")], "_links": {"next": "/wiki/api/v2/spaces/9/pages?depth=root&cursor=n"} if first else {}})
+        if path == "/pages/1/direct-children":
+            return httpx.Response(200, json={"results": [{"id": "5", "type": "folder", "title": "F"}, {"id": "6", "type": "whiteboard", "title": "W"}]})
+        if path == "/folders/5/direct-children":
+            return httpx.Response(200, json={"results": [{"id": "7", "type": "page", "title": "P7"}]})
+        return httpx.Response(200, json=page(path.split("/")[2]) if path.count("/") == 2 else {"results": []})
+    a = server(answer, confluence_email="kim@example.com", confluence_token="scoped")(confluence="https://x.atlassian.net/wiki/home")
+    assert a.check_confluence() == "Connected. 1 space can be read."
+    docs, notes, cut = read_picks(a, "confluence", [Pick(node="space:DES", mode="tree", trail=[], title="")], 100)
+    assert {i: d.trail for i, d in docs.items()} == {"1": ["space:DES"], "7": ["space:DES", "1", "folder:5"], "2": ["space:DES"]} and not notes and not cut
+    assert docs["1"].url == "https://x.atlassian.net/wiki/spaces/DES/pages/1" and docs["7"].text == "x"
 
 
 def test_own_confluence_under_a_path_reads_every_page(server):
     def answer(q):
         if q.headers.get("authorization") != "Bearer pat":
             return None
-        assert q.url.path == "/confluence/rest/api/content"
+        if q.url.path.endswith("/child/attachment"):
+            return httpx.Response(200, json={"results": []})
+        assert q.url.path == "/confluence/rest/api/space/D/content/page"
         first = "start" not in q.url.params
-        return httpx.Response(200, json={"results": [{"id": "1" if first else "2", "title": "P", "body": {"storage": {"value": "<p>x</p>"}}, "_links": {"webui": "/display/D/P"}}],
-                                         "_links": {"context": "/confluence", **({"next": "/rest/api/content?spaceKey=D&start=1"} if first else {})}})
-    docs = server(answer, confluence_token="pat")(confluence="https://dev.example/confluence/", confluence_spaces=["D"]).confluence()
-    assert [d.external_id for d in docs] == ["1", "2"] and docs[0].url == "https://dev.example/confluence/display/D/P"
+        return httpx.Response(200, json={"results": [{"id": "1" if first else "2", "title": "P", "children": {"page": {"size": 0}}, "body": {"storage": {"value": "<p>x</p>"}}, "_links": {"webui": "/display/D/P"}}],
+                                         "_links": {"context": "/confluence", **({"next": "/rest/api/space/D/content/page?start=1"} if first else {})}})
+    docs = read_picks(server(answer, confluence_token="pat")(confluence="https://dev.example/confluence/"), "confluence", [Pick(node="space:D", mode="tree", trail=[], title="")], 100)[0]
+    assert list(docs) == ["1", "2"] and docs["1"].url == "https://dev.example/confluence/display/D/P"

@@ -47,11 +47,12 @@ The sidebar lists every group and project, and the tabs show the pages of the on
 | Where | What |
 |---|---|
 | **Server settings** | Model provider, key, model and server address. A Claude key saved here takes the place of `ANTHROPIC_API_KEY` |
+| **Server settings, Pictures** | The vision model that turns pictures into text, and an optional Docling server. See [Diagrams and pictures](#diagrams-and-pictures) |
 | **Server settings, Certificates** | Certificates of your own servers. See below |
 | Project, **Git repo** | The HTTPS clone URL and a token. The host, the repository and the API address follow from the URL |
 | Project, **Webhook** | Address, secret, events, and when the last event arrived |
-| Project, **Confluence** | Address, spaces and login |
-| Project, **Jira** | Address, query and login, separate from Confluence |
+| Project, **Confluence** | Address and login. Pages are picked on the **Wiki** page |
+| Project, **Jira** | Address and login, separate from Confluence |
 | Project, **Language model** | Model, effort and monthly budget, where they differ from the server's |
 | Project, **What to review and post** | Guidelines, chat name, and what to post |
 | Project, **Prompts** | The text the model gets for reviewing, double-checking, chat and wiki writing. **Try on a pull request** shows the result in the dashboard and posts nothing |
@@ -197,17 +198,35 @@ The containers have no network, so dependencies must be in the image or the repo
 
 ## Wiki and graph
 
-The **wiki** is written by the model from uploads (PDF, Word, HTML, Markdown, text), Confluence spaces and a Jira query. It holds no source code: the code graph covers that. Reviews read the wiki and never change it.
+The **wiki** is written by the model from uploads (PDF, Word, draw.io, HTML, Markdown, text) and from what you pick in Confluence and Jira. It holds no source code: the code graph covers that. Reviews read the wiki and never change it.
 
-1. On the project's **Wiki** page, add files or press **Read Confluence and Jira**. This uses no model.
+![Picking in Confluence](docs/wiki-confluence.png)
+
+1. On the project's **Wiki** page, open **Confluence**, **Jira** or **Files**. Confluence shows its spaces and pages as a tree. Jira shows projects, epics and issues, or takes a query. Tick a space, a subtree or a single page and press **Add to wiki**. Reading uses no model.
 2. The page shows how many documents wait and an estimate of the cost. Press **Build wiki**. This happens once per project.
 3. After that, the wiki reads Confluence and Jira again every week and takes in only documents that are new or changed. Set **Update the wiki** to monthly or off in the project's settings, or press **Update wiki** at any time.
 
-Documents are merged into topic pages with sources and checkable rules. Pages you edit are kept as you left them. If the key or the monthly budget runs out, the remaining documents wait. A document that is deleted in Confluence or Jira stays in the wiki until you edit its pages.
+Documents are merged into topic pages with sources and checkable rules. Pages you edit are kept as you left them. If the key or the monthly budget runs out, the remaining documents wait. A document that is deleted in Confluence or Jira stays in the wiki until you remove it.
 
-In a review, **every rule** in the wiki is held against the change. If the rules are too long for one request (about 40,000 characters), the model first goes through all of them in parts and keeps the ones that could apply, which costs extra calls. Pages are chosen by word search, with more weight for pages that name a changed symbol and some for its callers and callees. A finding that rests on a rule, page or ticket links to it, and the second pass checks the finding against what the source says. The report shows the pages used and each rule the change touches.
+**Clearing** works at every level: tick a page or subtree and press **Remove from wiki**, remove one document, everything from Confluence or Jira, or the whole wiki. You see first what goes. Nothing changes in Confluence or Jira. Wiki pages that came only from removed documents are deleted. Pages that also rest on other documents are deleted and written again from those at the next update. Pages you edited stay, except when you clear the whole wiki. A removed subtree stays out of later reads until you add it again.
 
-The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. For each change it spreads out from the changed symbols over calls, types and includes, and combines that with word search.
+### Diagrams and pictures
+
+**draw.io** diagrams on Confluence pages, in Jira issues and in uploads are read directly: their parts, nesting, connections and labels become text. This needs no model.
+
+**Other pictures**, such as architecture drawings, need a vision model. Under **Server settings, Pictures**, enter the address and model id of an OpenAI-compatible server, for example Qwen-VL on vLLM. Pictures go only to the servers entered there, never to the model that reviews code. A [Docling](https://github.com/docling-project/docling-serve) server can read the words and tables first, which helps with small text: `docker compose --profile pictures up -d docling`, then enter `http://docling:5001`. Each picture is read once, until a new version is uploaded. Open a document on the Wiki page to see its text as the model reads it.
+
+With personal access tokens, attachments can be downloaded from Confluence 7.13 and Jira 8.17 on. Pictures inside uploaded PDF and Word files are not read.
+
+### In a review
+
+**Every rule** in the wiki is held against the change. If the rules are too long for one request (about 40,000 characters), the model first goes through all of them in parts and keeps the ones that could apply, which costs extra calls. Pages are chosen by word search, with more weight for pages that name a changed symbol and some for its callers and callees. A finding that rests on a rule, page or ticket links to it, and the second pass checks the finding against what the source says. The report shows the pages used and each rule the change touches.
+
+The **code graph** covers C, C++, Python, JavaScript, TypeScript, Go and Java. For each change it spreads out from the changed symbols over calls, types and includes, and combines that with word search. Choose its branch, such as `main` or `develop`, on the **Code graph** page. Pull requests into another branch are still compared with that branch.
+
+## Jobs
+
+Reviews, wiki builds, Confluence and Jira reads and code graph builds run as jobs. Each shows its status, a progress bar and a live log where you started it, and all of them are listed under **Activity** for a project, a group or everything. A job can be cancelled, and a failed or cancelled one run again. A wiki build can also be paused and goes on where it stopped. A job stops after the step it is in, such as one answer of the model, so this can take a moment. Failed jobs are tried up to three times, except for answers to comments. Logs are kept for 30 days.
 
 ## Security
 

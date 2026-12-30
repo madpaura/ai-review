@@ -5,6 +5,7 @@ our plumbing, not the quality of real reviews.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "Sam", "GIT_AUTHOR_EMAIL": "sam@example.com", "GIT_COMMITTER_NAME": "Sam", "GIT_COMMITTER_EMAIL": "sam@example.com"}
@@ -35,6 +37,7 @@ def make_repo(root: Path) -> dict:
     head = sh("git", "rev-parse", "HEAD", cwd=src)
     bare.parent.mkdir(parents=True)
     sh("git", "clone", "-q", "--bare", str(src), str(bare), cwd=root)
+    sh("git", "symbolic-ref", "HEAD", "refs/heads/main", cwd=bare)
     publish(bare, head)
     return {"src": src, "bare": bare, "base": base, "head": head}
 
@@ -42,6 +45,78 @@ def make_repo(root: Path) -> dict:
 def publish(bare: Path, head: str) -> None:
     for ref in ("refs/pull/1/head", "refs/pull-requests/1/from"):
         sh("git", "update-ref", ref, head, cwd=bare)
+
+
+def drawing(word: str = "SENSOR") -> bytes:
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (400, 200), "white")
+    ImageDraw.Draw(im).text((40, 90), word, fill="black")
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    return out.getvalue()
+
+
+DRAWIO = b"""<mxfile><diagram name="Overview"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+<mxCell id="a" value="Sensor task" vertex="1" parent="1"/><mxCell id="b" value="Frame parser" vertex="1" parent="1"/>
+<mxCell id="e" value="raw frames" edge="1" source="a" target="b" parent="1"/></root></mxGraphModel></diagram></mxfile>"""
+
+
+class Atlas:
+    """A small Confluence (space DES: 77 with 78 and 79 below, 80; space OPS) and Jira (project FW: epic FW-8 with FW-9, and FW-7)."""
+
+    def __init__(self):
+        self.pages = {"77": ["DES", "", "Timing budget", "<h1>Budget</h1><p>pid_step runs in 40 us.</p>"],
+                      "78": ["DES", "77", "Architecture", '<p>The parts.</p><ac:structured-macro ac:name="drawio"><ac:parameter ac:name="diagramName">overview.drawio</ac:parameter></ac:structured-macro>'
+                                                          '<ac:image><ri:attachment ri:filename="board.png"/></ac:image>'],
+                      "79": ["DES", "78", "Frame format", "<p>Names are at most 15 characters.</p>"], "80": ["DES", "", "Holidays", "<p>Nobody works on Monday.</p>"],
+                      "90": ["OPS", "", "Runbook", "<p>Restart it.</p>"]}
+        self.files = {"78": {"overview.drawio": ["501", 1, DRAWIO, "application/vnd.jgraph.mxfile"], "board.png": ["502", 1, drawing(), "image/png"]}}
+        self.issues = {"FW-7": ["Filter the sensor", "Reject long names.", "Bug", ""], "FW-8": ["Safer parsing", "All parser work.", "Epic", ""], "FW-9": ["Limit names", "At most 15.", "Story", "FW-8"]}
+        self.spaces, self.down, self.reads = {"DES": "Design", "OPS": "Operations"}, set(), []
+
+    def page(self, pid: str) -> dict:
+        _, _, title, html = self.pages[pid]
+        kids = [p for p, x in self.pages.items() if x[1] == pid]
+        return {"id": pid, "title": title, "body": {"storage": {"value": html}}, "children": {"page": {"size": len(kids)}}, "_links": {"webui": f"/x/{pid}"}}
+
+    def issue(self, key: str) -> dict:
+        title, text, kind, _ = self.issues[key]
+        return {"key": key, "fields": {"summary": title, "description": text, "status": {"name": "Open"}, "issuetype": {"name": kind, "subtask": False}, "subtasks": [], "attachment": []}}
+
+    def answer(self, path: str, q: dict) -> tuple[int, object] | None:
+        self.reads.append(path)
+        if path.startswith("/wiki/") and "confluence" in self.down or path.startswith("/rest/api/2/") and "jira" in self.down:
+            return 503, {"message": "down for maintenance"}
+        rows = lambda ids: (200, {"results": [self.page(i) for i in ids], "_links": {}})  # noqa: E731
+        if path == "/wiki/rest/api/space":
+            return 200, {"results": [{"key": k, "name": n, "type": "global", "_links": {"webui": f"/display/{k}"}} for k, n in self.spaces.items()], "_links": {}}
+        if m := re.fullmatch(r"/wiki/rest/api/space/(\w+)/content/page", path):
+            return rows([i for i, p in self.pages.items() if p[0] == m[1] and not p[1]]) if m[1] in self.spaces else (404, {"message": f"No space with key : {m[1]}"})
+        if m := re.fullmatch(r"/wiki/rest/api/content/(\d+)(/child/\w+)?", path):
+            if m[1] not in self.pages:
+                return 404, {"message": "No content found"}
+            if m[2] == "/child/attachment":
+                return 200, {"results": [{"id": f[0], "title": n, "version": {"number": f[1]}, "metadata": {"mediaType": f[3]}, "_links": {"download": f"/download/attachments/{m[1]}/{f[0]}"}} for n, f in self.files.get(m[1], {}).items()], "_links": {}}
+            return rows([i for i, p in self.pages.items() if p[1] == m[1]]) if m[2] else (200, self.page(m[1]))
+        if path == "/rest/api/2/myself":
+            return 200, {"displayName": "Review Bot"}
+        if path == "/rest/api/2/project":
+            return 200, [{"key": "FW", "name": "Firmware"}]
+        if path == "/rest/api/2/search":
+            jql = q["jql"][0]
+            if "sprint" in jql:
+                return 400, {"errorMessages": ["Field 'sprint' does not exist."]}
+            under = re.search(r'"Epic Link" = (\S+)', jql)
+            hit = [k for k, x in self.issues.items() if (x[3] == under[1] if under else x[2] == "Epic" if "issuetype = Epic" in jql else not x[3] and x[2] != "Epic" if "is EMPTY" in jql else k == "FW-9" if "labels" in jql else True)]
+            return 200, {"total": len(hit), "issues": [self.issue(k) for k in hit]}
+        if m := re.fullmatch(r"/rest/api/2/issue/(\S+)", path):
+            return (200, self.issue(m[1])) if m[1] in self.issues else (404, {"errorMessages": ["Issue Does Not Exist"]})
+        return None
+
+    def file(self, path: str) -> bytes | None:
+        m = re.fullmatch(r"/wiki/download/attachments/(\d+)/(\d+)", path)
+        self.reads.append(path)
+        return next((f[2] for f in self.files.get(m[1], {}).values() if f[0] == m[2]), None) if m else None
 
 
 class Fake:
@@ -54,6 +129,8 @@ class Fake:
         self.pr = {"title": "FW-7 Filter the sensor input", "body": "Moving average."}
         self.private, self.likes = True, {}  # comment id: reactions
         self.openai_calls: list[dict] = []
+        self.atlas = Atlas()
+        self.eye_calls: list[dict] = []
         self.auth: dict[str, dict] = {}  # last sign-in headers per path
         outer = self
 
@@ -68,11 +145,16 @@ class Fake:
                 outer.auth[path] = {k: self.headers.get(k) for k in ("Authorization", "X-Api-Key", "anthropic-beta")}
                 if ".git/" in path:
                     return self.git(path, body)
+                if (raw := outer.atlas.file(path)) is not None:
+                    self.send_response(200); self.send_header("Content-Length", str(len(raw))); self.end_headers()
+                    return self.wfile.write(raw)
                 data = json.loads(body) if body[:1] in (b"{", b"[") else {}
                 if path == "/v1/messages":
                     return self.stream(outer.model(data))
                 if path in ("/v1/chat/completions", "/v1/responses"):
                     code, out = outer.openai(path, data)
+                elif got := outer.atlas.answer(path, parse_qs(urlsplit(self.path).query)):
+                    code, out = got
                 else:
                     code, out = outer.route(self.command, path, data, self.headers)
                 raw = json.dumps(out).encode()
@@ -123,6 +205,8 @@ class Fake:
     def openai(self, path: str, d: dict) -> tuple[int, dict]:
         """The same scripted model behind both OpenAI formats, as strict about options as the real servers we know."""
         new = path.endswith("responses")
+        if d["model"] == "qwen-vl":
+            return self.eyes(d)
         self.openai_calls.append(d)
         no = lambda text: (400, {"error": {"message": text}})  # noqa: E731
         if not new and d.get("tools") and "response_format" in d:
@@ -144,6 +228,13 @@ class Fake:
         call = out["type"] == "tool_use"
         msg = {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": out["name"], "arguments": json.dumps(out["input"])}}]} if call else {"role": "assistant", "content": f"<think>hm {{</think>\n```json\n{out['text']}\n```" if schema else out["text"]}
         return 200, {"model": d["model"], "choices": [{"message": msg, "finish_reason": "tool_calls" if call else "stop"}], "usage": {"prompt_tokens": 9000, "completion_tokens": 1200, "prompt_tokens_details": {"cached_tokens": 4000}}}
+
+    def eyes(self, d: dict) -> tuple[int, dict]:
+        self.eye_calls.append(d)
+        parts = d["messages"][1]["content"]
+        assert parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
+        text = json.dumps({"kind": "architecture", "text": "- MCU\n- CAN transceiver\n- MCU -> CAN transceiver: SPI"}) if "<schema>" in d["messages"][0]["content"] else "SENSOR points to PARSER."
+        return 200, {"model": "qwen-vl", "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 900, "completion_tokens": 100}}
 
     def model(self, req: dict) -> dict:
         self.prompts.append(req)
@@ -195,16 +286,6 @@ class Fake:
             return 200, {"results": [{"vulns": [{"id": "GHSA-test"}]} if q["package"]["name"] == "badpkg" else {} for q in d["queries"]]}
         if path.startswith("/v1/vulns/"):
             return 200, {"summary": "Remote code execution", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"name": "badpkg"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]}
-        if path.startswith("/rest/api/2/issue/"):
-            return 200, {"key": "FW-7", "fields": {"summary": "Filter the sensor", "description": "Reject long names.", "status": {"name": "Open"}}}
-        if path == "/wiki/rest/api/space/DES":
-            return 200, {"key": "DES"}
-        if path == "/wiki/rest/api/content":
-            return 200, {"results": [{"id": "77", "title": "Timing budget", "body": {"storage": {"value": "<h1>Budget</h1><p>pid_step runs in 40 us.</p>"}}, "_links": {"webui": "/x/77"}}], "_links": {}}
-        if path == "/rest/api/2/myself":
-            return 200, {"displayName": "Review Bot"}
-        if path == "/rest/api/2/search":
-            return 200, {"total": 1, "issues": [{"key": "FW-9", "fields": {"summary": "Limit names", "description": "At most 15.", "status": {"name": "Open"}}}]}
         # GitHub
         if m := re.fullmatch(r"/api/v3/repos/acme/firmware(/.*|)", path):
             p = m[1]

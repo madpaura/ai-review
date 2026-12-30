@@ -4,7 +4,7 @@ from fakes import Fake, make_repo
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from ai_review import api, jobs, prompts, worker
+from ai_review import api, prompts
 from ai_review.db import Project, ServerSettings, Usage, session
 from ai_review.knowledge.wiki import Pages
 from ai_review.llm import LLM, Tool, server
@@ -49,35 +49,23 @@ def test_model_connection(world):
     assert not r["ok"] and "cannot reach" in r["message"]
 
 
-def test_connections_and_sync(world):
+def test_connections(world):
     fake, c = world
     c.put("/api/llm", json={"settings": {"base_url": fake.url}, "key": "k"})
-    know = {"confluence_url": fake.url + "/wiki", "confluence_spaces": ["DES"], "jira_url": fake.url, "jira_jql": "project = FW"}
+    know = {"confluence_url": fake.url + "/wiki", "jira_url": fake.url}
     body = {"name": "Docs", "provider": "github", "repo": "acme/firmware", "settings": {"api_url": fake.url + "/api/v3", "knowledge": know},
             "secrets": {"token": "t", "confluence_email": "a@example.com", "confluence_token": "conf", "jira_token": "own"}}
     p = c.post("/api/projects", json=body).json()
     got = {x["name"]: x for x in c.post(f"/api/projects/{p['id']}/test").json()}
     assert all(x["ok"] for x in got.values()), got
-    assert "Review Bot" in got["Jira"]["message"] and "DES" in got["Confluence"]["message"]
-    assert fake.auth["/wiki/rest/api/space/DES"]["Authorization"].startswith("Bearer conf")  # a personal token is tried first on a server that is not Cloud
+    assert "Review Bot" in got["Jira"]["message"] and "2 spaces" in got["Confluence"]["message"]
+    assert fake.auth["/wiki/rest/api/space"]["Authorization"] == "Bearer conf"  # a personal token is tried first on a server that is not Cloud
     assert fake.auth["/rest/api/2/myself"]["Authorization"] == "Bearer own"
 
-    c.post(f"/api/projects/{p['id']}/sync")
-    while jobs.run_one(worker.HANDLERS):
-        pass
-    state = c.get(f"/api/projects/{p['id']}/wiki").json()["build"]
-    assert state["waiting"] == 2 and state["remote"] and not state["built_at"]
-    c.post(f"/api/projects/{p['id']}/build-wiki")
-    while jobs.run_one(worker.HANDLERS):
-        pass
-    wiki = c.get(f"/api/projects/{p['id']}/wiki").json()
-    assert {(s["kind"], s["title"], s["status"]) for s in wiki["sources"]} == {("confluence", "Timing budget", "compiled"), ("jira", "FW-9 Limit names", "compiled")}
-
-    # removing Jira's login leaves Confluence's alone, and a wrong space is reported
-    c.patch(f"/api/projects/{p['id']}", json={"settings": {"knowledge": {"confluence_spaces": ["NOPE"]}}, "secrets": {"jira_token": None}})
-    got = {x["name"]: x for x in c.post(f"/api/projects/{p['id']}/test").json()}
-    assert not got["Confluence"]["ok"] and "NOPE was not found" in got["Confluence"]["message"]
-    assert fake.auth["/rest/api/2/myself"]["Authorization"] is None
+    # removing Jira's login leaves Confluence's alone
+    c.patch(f"/api/projects/{p['id']}", json={"secrets": {"jira_token": None}})
+    assert all(x["ok"] for x in c.post(f"/api/projects/{p['id']}/test").json())
+    assert fake.auth["/rest/api/2/myself"]["Authorization"] is None and fake.auth["/wiki/rest/api/space"]["Authorization"] == "Bearer conf"
 
 
 def test_prompts():

@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import networkx as nx
 from sqlalchemy import delete, insert, select
 
+from .. import jobs
 from ..db import Edge, Node, Project, session
 from ..gitops import FileDiff, git, read_file
 from . import parse as P
@@ -22,7 +23,7 @@ from . import parse as P
 MAX_FILES = 20000
 
 
-def index(project_id: int, repo: Path, sha: str) -> dict:
+def index(project_id: int, repo: Path, sha: str, quiet: bool = False) -> dict:
     """Bring the graph up to `sha`. Only files that changed since the last index are parsed again."""
     with session() as s:
         old = s.get(Project, project_id).graph_sha
@@ -41,10 +42,17 @@ def index(project_id: int, repo: Path, sha: str) -> dict:
         except Exception:  # the old commit is gone after a force push: index everything
             old = ""
     rows = []
-    for path in sorted(todo):
+    if not quiet:
+        jobs.note(f"{len(todo)} of {len(listing)} source files to read.")
+    for n, path in enumerate(sorted(todo)):
+        if not quiet and n % 25 == 0:
+            jobs.checkpoint()
+            jobs.progress(f"Reading {path}", n, len(todo))
         src = git(["cat-file", "blob", listing[path]], repo)
         rows += [dict(project_id=project_id, kind=n.kind, name=n.name[:300], path=path, line=n.line, end_line=n.end_line,
                       signature=n.signature, body=n.body, refs=n.refs[:300]) for n in P.parse(path, src)]
+    if not quiet:
+        jobs.progress("Linking the symbols", len(todo), len(todo))
     with session() as s:
         s.execute(delete(Edge).where(Edge.project_id == project_id))
         q = delete(Node).where(Node.project_id == project_id)
