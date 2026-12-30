@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import re
 import time
 
 import jwt
 
+from . import address
 from .base import MARK, PR, Event, Inline, Message, Provider, ProviderError, basic
 
 
@@ -29,8 +29,7 @@ class GitHub(Provider):
         return {**super().headers(), "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 
     def clone_url(self) -> str:
-        web = "https://github.com" if self.api == GitHub.api else re.sub(r"/api/v3$", "", self.api)
-        return f"{web}/{self.repo}.git"
+        return address.clone_url("github", self.repo, self.api)
 
     def git_header(self) -> str:
         return "Authorization: " + basic("x-access-token", self.secrets.get("token", ""))

@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
@@ -51,7 +52,7 @@ from .jobs import enqueue, last, next_wiki_update
 from .knowledge import sources, wiki
 from .knowledge.graph import Graph
 from .llm import LLM, LLMUnavailable, price, server
-from .providers import PROVIDERS, ProviderError, connect, is_ours
+from .providers import PROVIDERS, ProviderError, address, connect, is_ours
 from .schema import HOST_LOGIN, SECRET_NAMES, LlmServer, ProjectSettings, Prompts, split_logins
 from .security import check_password, hash_password, seal, token_hash, unseal, verify_signature
 
@@ -472,8 +473,9 @@ def drop_group(gid: int, u: User = Depends(admin)):
 
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    provider: str = Field(pattern="^(github|bitbucket_cloud|bitbucket_dc)$")
-    repo: str = Field(pattern=r"^[~\w.-]+/[\w.-]+$", max_length=200)
+    clone_url: str = Field("", max_length=500)  # or the provider, the repository and settings.api_url
+    provider: str = Field("", pattern="^(|github|bitbucket_cloud|bitbucket_dc)$")
+    repo: str = Field("", pattern=r"^(|[~\w.-]+/[\w.-]+)$", max_length=200)
     enabled: bool = True
     settings: dict = {}
     secrets: dict[str, str | None] = {}
@@ -483,12 +485,28 @@ class ProjectIn(BaseModel):
 class ProjectPatch(BaseModel):
     """Only what one settings page changes. The rest stays as it is."""
     name: str | None = Field(None, min_length=1, max_length=120)
+    clone_url: str = Field("", max_length=500)
     provider: str | None = Field(None, pattern="^(github|bitbucket_cloud|bitbucket_dc)$")
     repo: str | None = Field(None, pattern=r"^[~\w.-]+/[\w.-]+$", max_length=200)
     enabled: bool | None = None
     settings: dict = {}  # a section may hold only some of its fields
     secrets: dict[str, str | None] = {}  # null removes one
     group_id: int | None = None  # null takes it out of its group, if sent
+
+
+def place(data: ProjectIn | ProjectPatch) -> None:
+    """Fill in what the clone URL and the token say about the host."""
+    if data.clone_url:
+        try:
+            a = address.read(data.clone_url)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        data.provider, data.repo, data.settings = a.provider, a.repo, {**data.settings, "api_url": a.api_url}
+    if token := data.secrets.get("token"):
+        # One login at a time: a new token replaces a GitHub App or an account email.
+        mail, colon, rest = token.partition(":")
+        both = colon and "@" in mail and data.clone_url
+        data.secrets = {"email": mail if both else None, "app_id": None, "app_private_key": None, **data.secrets, "token": rest if both else token}
 
 
 def check_settings(raw: dict, provider: str) -> dict:
@@ -526,7 +544,7 @@ def view(p: Project) -> dict:
     held = split_logins(unseal(p.secrets))
     with session() as s:  # each delivery id starts with the project's id
         event = s.scalar(select(func.max(Delivery.created_at)).where(Delivery.id.startswith(f"{p.id}:"), Delivery.created_at >= p.created_at))
-    return {"id": p.id, "group_id": p.group_id, "last_event": event, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
+    return {"id": p.id, "group_id": p.group_id, "last_event": event, "slug": p.slug, "name": p.name, "provider": p.provider, "repo": p.repo, "clone_url": address.clone_url(p.provider, p.repo, scope.of(p).api_url), "enabled": p.enabled, "hook": f"{settings.public_url}/hooks/{p.slug}",
             "settings": scope.of(p).model_dump(), "own": sorted(scope.flat(p.settings or {})), "from_group": scope.shared(p.group_id, p.settings or {}), "secrets": {k: bool(held.get(k)) for k in SECRET_NAMES}, "indexed": p.graph_sha[:10]}
 
 
@@ -546,6 +564,9 @@ def projects(_: User = Depends(user)):
 
 @app.post("/api/projects")
 def create_project(data: ProjectIn, u: User = Depends(admin)):
+    place(data)
+    if not data.provider or not data.repo:
+        raise HTTPException(422, "The clone URL is missing.")
     if data.group_id:
         one_group(data.group_id)
     cfg = own_settings({}, data.settings, data.group_id, data.provider)
@@ -573,14 +594,17 @@ def get_project(pid: int, _: User = Depends(admin)):
 @app.patch("/api/projects/{pid}")
 def save_project(pid: int, data: ProjectPatch, u: User = Depends(admin)):
     p = one(pid)
+    place(data)
     held, new = split_logins(unseal(p.secrets)), dict(data.secrets)
     group = data.group_id if "group_id" in data.model_fields_set else p.group_id
     if group:
         one_group(group)
     own = dict(scope.keep(p) if p.group_id and not group else p.settings or {})  # on leaving a group nothing changes
     provider = data.provider or p.provider
-    if provider != p.provider:  # another host's login and address must not go to the new one
+    was = scope.of(p).api_url
+    if provider != p.provider or urlsplit(data.settings.get("api_url", was)).netloc != urlsplit(was).netloc:  # another host's login must not go to the new one
         new = {**dict.fromkeys(HOST_LOGIN), **new}
+    if provider != p.provider:
         own.pop("api_url", None)
     cfg = own_settings(own, data.settings, group, provider)
     for k, v in new.items():
@@ -642,7 +666,7 @@ def test_project(pid: int, only: str = "", _: User = Depends(admin)):
     p = one(pid)
     cfg, held = scope.of(p), split_logins(unseal(p.secrets))
     docs = sources.Atlassian(cfg.knowledge, held)
-    steps = {"code": ("Code host", lambda: f"Connected. The default branch is {default_branch(connect(p.provider, p.repo, held, cfg.api_url))}."),
+    steps = {"code": ("Git repo", lambda: f"Connected. The default branch is {default_branch(connect(p.provider, p.repo, held, cfg.api_url))}."),
              "model": ("Language model", (lambda: f"Connected. {LLM(pid, cfg).probe()} answered.") if cfg.review.ai else None),
              "confluence": ("Confluence", docs.check_confluence if cfg.knowledge.confluence_url else None),
              "jira": ("Jira", docs.check_jira if cfg.knowledge.jira_url else None)}

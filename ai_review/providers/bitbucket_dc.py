@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from . import address
 from .base import PR, Event, Inline, Message, Provider, diff_block
 from .bitbucket_cloud import SIGN, is_ours
 
@@ -13,7 +14,7 @@ class BitbucketDC(Provider):
         self.base = f"/rest/api/1.0/projects/{self.key}/repos/{self.slug}"
 
     def clone_url(self) -> str:
-        return f"{self.api}/scm/{self.key.lower()}/{self.slug}.git"
+        return address.clone_url("bitbucket_dc", self.repo, self.api)
 
     def head_source(self, pr: PR) -> tuple[str, str]:
         return self.clone_url(), f"refs/pull-requests/{pr.number}/from"

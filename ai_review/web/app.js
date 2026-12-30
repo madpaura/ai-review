@@ -272,7 +272,7 @@ function control(name, sc, value, root) {
   return { el: h("div", { class: "field" + (c.tagName === "TEXTAREA" && name === "guidelines" ? " wide" : "") }, h("label", { htmlFor: id }, title), c, note), get };
 }
 // The settings pages of a project. Those with a list show these fields; an unlisted field goes where its section says.
-const CONNECT = { host: "Code host", webhook: "Webhook", confluence: "Confluence", jira: "Jira", model: "Language model" };
+const CONNECT = { host: "Git repo", webhook: "Webhook", confluence: "Confluence", jira: "Jira", model: "Language model" };
 const SECTIONS = { review: "What to review and post", comments: "Comments and summary", features: "Optional features", gate: "Merge gate", checks: "Checks", build: "Build, tests and leak checks", embedded: "Embedded memory fitment", firmware: "Interrupts, tasks and DMA", knowledge: "Wiki updates", sandbox: "Container", prompts: "Prompts", custom: "Other tools" };
 const FIELDS = { confluence: ["knowledge.confluence_url", "knowledge.confluence_spaces"], jira: ["knowledge.jira_url", "knowledge.jira_jql"], model: ["review.ai", "review.model", "review.effort", ".monthly_budget_usd"] };
 const checkList = rs => h("section", { class: "card", role: "status" }, h("h2", {}, "Connections"), table(["Service", "Result", "Details"], rs.map(r => h("tr", {}, h("td", {}, r.name), h("td", {}, r.ok === null ? mark("", "Off") : mark(r.ok ? "pass" : "fail", r.ok ? "Works" : "Failed")), h("td", { class: "wrap" }, r.message)))));
@@ -329,42 +329,30 @@ const sideNav = (label, items) => h("nav", { class: "card side", "aria-label": l
 const serverFrame = kids => [h("p", { class: "sub" }, "This applies to every project."), kids];
 async function certificatesPage(q) { const url = q.get("address") || ""; return serverFrame([certificateCard(await api("/certificates"), url, !!url)]); }
 
-// How each host lets ai-review in: the choices, and the secrets each one needs.
-const LOGIN = { github: { token: ["Access token", ["token"]], app: ["GitHub App", ["app_id", "app_private_key"]] }, bitbucket_cloud: { token: ["Repository access token", ["token"]], email: ["Atlassian account with an API token", ["email", "token"]] }, bitbucket_dc: { token: ["HTTP access token", ["token"]] } };
-const RIGHTS = { github: "Contents: read. Pull requests, Issues and Commit statuses: read and write.", bitbucket_cloud: "Repositories: read. Pull requests: write.", bitbucket_dc: "Repository read. Commenting is included." };
-const ADDRESS = { github: "Leave empty for github.com. For GitHub Enterprise: https://HOST/api/v3", bitbucket_cloud: "Leave empty.", bitbucket_dc: "The address you open Bitbucket at, e.g. https://bitbucket.example.com" };
+const RIGHTS = { github: "GitHub: Contents read. Pull requests, Issues and Commit statuses read and write.", bitbucket_cloud: "Bitbucket Cloud: a repository access token with Repositories read and Pull requests write. For an Atlassian account token, enter email:token.", bitbucket_dc: "Bitbucket Data Center: an HTTP access token with repository write." };
 const EVENTS = { github: "Pull requests, Issue comments, Pull request review comments. Content type: application/json.", bitbucket_cloud: "Pull request: Created, Updated, Merged, Declined, Comment created.", bitbucket_dc: "Pull request: Opened, Source branch updated, Merged, Declined, Comment added." };
 const field = (label, input, note) => { input.id ||= "i-" + Math.random().toString(36).slice(2); return h("div", { class: "field" }, h("label", { htmlFor: input.id }, label), input, note && h("p", { class: "small" }, note)); };
-const secretInput = name => name === "app_private_key" ? h("textarea", { class: "code", autocomplete: "off" }) : h("input", { type: /token|secret/.test(name) ? "password" : "text", autocomplete: "off" });
-// The code host with its repository, address and login. Only what the chosen host and login need is shown.
-function hostForm(p, labels) {
-  const prov = h("select", {}, Object.entries(HOST).map(([v, t]) => h("option", { value: v, selected: v === p.provider }, t))), repo = h("input", { value: p.repo, required: true }), url = h("input", { value: p.settings?.api_url || "" }), how = h("select"), box = h("div", { class: "fields wide" }), rights = h("p", { class: "small wide" });
-  const repoField = field("Repository", repo), urlField = field("Server address", url, " "), howField = field("Sign in with", how); let boxes = {}, last = p.provider;
-  const has = n => prov.value === p.provider && p.secrets[n];
-  const showLogin = () => { const need = LOGIN[prov.value][how.value][1]; boxes = Object.fromEntries(need.map(n => [n, secretBox(secretInput(n), labels[n], has(n))])); box.replaceChildren(...need.map(n => boxes[n].el)); };
-  const showHost = () => {
-    const v = prov.value; if (v !== last) url.value = v === p.provider ? p.settings?.api_url || "" : ""; last = v;
-    how.replaceChildren(...Object.entries(LOGIN[v]).map(([k, [t]]) => h("option", { value: k }, t))); how.value = has("app_id") ? "app" : has("email") ? "email" : "token"; howField.hidden = Object.keys(LOGIN[v]).length < 2;
-    repo.placeholder = { github: "owner/repository", bitbucket_cloud: "workspace/repository", bitbucket_dc: "PROJECT/repository" }[v]; url.required = v === "bitbucket_dc"; urlField.hidden = v === "bitbucket_cloud" && !url.value; urlField.querySelector("p").textContent = ADDRESS[v]; rights.textContent = "Rights it needs. " + RIGHTS[v]; showLogin();
-  };
-  prov.addEventListener("change", showHost); how.addEventListener("change", showLogin); showHost();
-  return { el: h("div", { class: "fields" }, field("Code host", prov), repoField, urlField, howField, box, rights), get: () => {
-    const secrets = {}; for (const n of ["token", "email", "app_id", "app_private_key"]) { const v = boxes[n] ? boxes[n].get() : has(n) ? null : ""; if (v !== "") secrets[n] = v && v.trim(); }
-    return { provider: prov.value, repo: repo.value.trim(), settings: { api_url: url.value.trim() }, secrets };
-  } };
+const secretInput = name => h("input", /token|secret/.test(name) ? { type: "password", autocomplete: "new-password" } : { type: "text", autocomplete: "off" }); // so a browser does not fill in the dashboard's own login
+// The server works out the host, the repository and the API address from the clone URL.
+function repoForm(p) {
+  const url = h("input", { value: p.clone_url || "", required: true, placeholder: "https://github.com/owner/repository.git", autocomplete: "off", spellcheck: false }), app = p.secrets.app_id && !p.secrets.token;
+  const token = secretBox(h("input", { type: "password", autocomplete: "new-password" }), "Token", p.secrets.token);
+  return { el: h("div", { class: "fields" }, h("div", { class: "field wide" }, h("label", { htmlFor: url.id = "clone-url" }, "Clone URL"), url, h("p", { class: "small" }, "The HTTPS address from the repository's Clone button. It works for GitHub, GitHub Enterprise, Bitbucket Cloud and Bitbucket Data Center.")),
+      h("div", { class: "wide" }, token.el), app && h("p", { class: "small wide" }, "This project signs in with a GitHub App now. A token saved here replaces it."), h("div", { class: "small wide" }, "Rights the token needs:", h("ul", {}, Object.entries(RIGHTS).filter(([k]) => !p.provider || k === p.provider).map(([, x]) => h("li", {}, x))))),
+    get: () => { const v = token.get(); return { clone_url: url.value.trim(), secrets: v === "" ? {} : { token: v && v.trim() } }; } };
 }
 const groupPicker = chosen => h("select", {}, h("option", { value: "" }, "No group"), tree.groups.map(g => h("option", { value: g.id, selected: g.id === +chosen }, g.name)));
 let newSecret = null; // a webhook secret to show once, right after it was made
 
 async function newProject(q) {
   const here = place;
-  const sch = await api("/schema"), name = h("input", { required: true, maxLength: 120 }), group = groupPicker(q.get("group")), host = hostForm({ provider: "github", repo: "", secrets: {}, settings: null }, sch.secrets), quiet = h("input", { type: "checkbox", id: "quiet", checked: true });
+  const name = h("input", { required: true, maxLength: 120 }), group = groupPicker(q.get("group")), host = repoForm({ secrets: {} }), quiet = h("input", { type: "checkbox", id: "quiet", checked: true });
   here.trail = [["#/projects", "Projects"], ["", "Add project"]];
   return [pageTitle("Add project"), h("p", { class: "sub" }, "The rest has working defaults, which you can change afterwards."),
     h("form", { onsubmit: act(async () => {
-      const f = host.get(), r = await api("/projects", "POST", { name: name.value.trim(), group_id: +group.value || null, ...f, settings: { ...f.settings, features: { silent: quiet.checked } } });
+      const f = host.get(), r = await api("/projects", "POST", { name: name.value.trim(), group_id: +group.value || null, ...f, settings: { features: { silent: quiet.checked } } });
       newSecret = { id: r.id, secret: r.webhook_secret }; location.hash = `#/projects/${r.id}/settings/webhook`;
-    }) }, h("section", { class: "card" }, h("h2", {}, "Project"), h("div", { class: "fields" }, field("Name", name), field("Group", group), h("div", { class: "field check wide" }, quiet, h("label", { htmlFor: "quiet" }, "Start in silent mode"), h("p", { class: "small" }, "Reviews show only here, and nothing is posted to pull requests, until you turn this off under Settings, Optional features.")))), h("section", { class: "card" }, h("h2", {}, "Code host"), host.el), h("div", { class: "bar" }, h("button", { class: "main" }, "Add project")))];
+    }) }, h("section", { class: "card" }, h("h2", {}, "Project"), h("div", { class: "fields" }, field("Name", name), field("Group", group), h("div", { class: "field check wide" }, quiet, h("label", { htmlFor: "quiet" }, "Start in silent mode"), h("p", { class: "small" }, "Reviews show only here, and nothing is posted to pull requests, until you turn this off under Settings, Optional features.")))), h("section", { class: "card" }, h("h2", {}, "Git repo"), host.el), h("div", { class: "bar" }, h("button", { class: "main" }, "Add project")))];
 }
 const copyRow = (label, value) => { const c = h("input", { readOnly: true, value, class: "code" }); return h("div", { class: "bar" }, h("label", { class: "f grow" }, h("span", {}, label), c), h("button", { type: "button", onclick: act(async () => { c.select(); try { await navigator.clipboard.writeText(value); } catch { document.execCommand("copy"); } toast("Copied."); }) }, "Copy")); };
 
@@ -421,7 +409,7 @@ async function settingsPage(q, id, at, group = false) {
     };
     return h("form", { "data-guard": true, onsubmit: act(async () => { await store(); toast("Saved."); }) }, h("section", { class: "card" }, h("h2", {}, titles[at]), intro && h("p", { class: "small" }, intro), kids), h("div", { class: "bar" }, h("button", { class: "main" }, "Save"), test && h("button", { type: "button", onclick: act(check) }, "Save and test")));
   };
-  const login = (service, note) => { const s = Object.fromEntries(["email", "token"].map(n => [n, secretBox(secretInput(n), n === "email" ? "Account email" : "API token", p.secrets[`${service}_${n}`])])); return { el: [h("h3", { class: "wide" }, "Login"), s.email.el, s.token.el, h("p", { class: "small wide" }, note)], get: () => Object.fromEntries(Object.entries(s).map(([n, b]) => [`${service}_${n}`, b.get()]).filter(([, v]) => v !== "").map(([n, v]) => [n, v && v.trim()])) }; };
+  const login = (service, note) => { const s = Object.fromEntries(["email", "token"].map(n => [n, secretBox(secretInput(n), n === "email" ? "Email or user name (not needed with a personal access token)" : "Token", p.secrets[`${service}_${n}`])])); return { el: [h("h3", { class: "wide" }, "Login"), s.token.el, s.email.el, h("p", { class: "small wide" }, note)], get: () => Object.fromEntries(Object.entries(s).map(([n, b]) => [`${service}_${n}`, b.get()]).filter(([, v]) => v !== "").map(([n, v]) => [n, v && v.trim()])) }; };
   const pages = {
     general() {
       if (group) return groupGeneral(id);
@@ -431,7 +419,7 @@ async function settingsPage(q, id, at, group = false) {
         h("section", { class: "card" }, h("h2", {}, "Clear reviews"), h("p", {}, "Deletes this project's reviews, findings and statistics. Its settings, wiki and preferences stay."), h("button", { class: "danger", onclick: act(() => clearReviews(p)) }, "Clear reviews")),
         h("section", { class: "card" }, h("h2", {}, "Delete project"), h("p", {}, "Deletes the project with everything ai-review holds about it. The repository is not touched."), h("button", { class: "danger", onclick: act(() => deleteProject(p)) }, "Delete project"))];
     },
-    host() { const f = hostForm(p, sch.secrets); return page("Where the repository is, and the login ai-review uses there. Logins are stored encrypted and never shown again.", f.el, f.get, "code"); },
+    host() { const f = repoForm(p); return page("The token is stored encrypted and never shown again. If you change to another server, enter a token for it too.", f.el, f.get, "code"); },
     webhook() {
       const own = secretBox(h("input", { type: "password", autocomplete: "off" }), "Use a secret of your own", true, false), fresh = newSecret?.id === p.id && newSecret.secret; newSecret = null;
       const hooks = !p.settings.api_url && { github: `https://github.com/${p.repo}/settings/hooks/new`, bitbucket_cloud: `https://bitbucket.org/${p.repo}/admin/webhooks` }[p.provider];
@@ -442,8 +430,8 @@ async function settingsPage(q, id, at, group = false) {
           !fresh && h("button", { onclick: act(async () => { if (ask("Make a new secret? Events are refused until you enter it at your Git host.")) { newSecret = { id: p.id, secret: (await api(`/projects/${id}/webhook-secret`, "POST")).webhook_secret }; await render(); } }) }, "Make a new secret")),
         h("form", { class: "card", "data-guard": true, onsubmit: act(async () => { if (!own.get()) throw new Error("Type a secret first."); await save({ secrets: { webhook_secret: own.get().trim() } }); await render(); toast("Saved."); }) }, own.el, h("p", {}, h("button", {}, "Save this secret")))];
     },
-    confluence() { const f = fields(FIELDS.confluence), l = login("confluence", "Confluence Cloud needs both. For Data Center, leave the email empty and enter a personal access token."); return page("Pages from these spaces go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "confluence"); },
-    jira() { const f = fields(FIELDS.jira), l = login("jira", "Jira Cloud needs both. For Data Center, leave the email empty and enter a personal access token."); return page("Reviews read the ticket a pull request names. Issues the query finds also go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "jira"); },
+    confluence() { const f = fields(FIELDS.confluence), l = login("confluence", "Your own Confluence server: a personal access token made in Confluence itself, with the user name left empty. Confluence Cloud: an API token from id.atlassian.com, and the email of that account."); return page("Pages from these spaces go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "confluence"); },
+    jira() { const f = fields(FIELDS.jira), l = login("jira", "Your own Jira server: a personal access token made in Jira itself, with the user name left empty. Jira Cloud: an API token from id.atlassian.com, and the email of that account."); return page("Reviews read the ticket a pull request names. Issues the query finds also go into the wiki.", h("div", { class: "fields" }, f.el, l.el), () => ({ settings: f.get(), secrets: l.get() }), "jira"); },
     model() { const f = fields(FIELDS.model); return page(["The provider, address and key are set once for all projects, under ", link("#/settings", "Server settings"), `. The default model is ${sch.default_model}.`], h("div", { class: "fields" }, f.el), () => ({ settings: f.get() }), "model"); },
     custom() { const f = fields([".custom"]); return page("Any command in your container that writes a SARIF file, such as a commercial analyzer.", h("div", { class: "fields" }, f.el), () => ({ settings: f.get() })); },
     prompts() {

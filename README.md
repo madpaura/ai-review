@@ -48,7 +48,7 @@ The sidebar lists every group and project, and the tabs show the pages of the on
 |---|---|
 | **Server settings** | Model provider, key, model and server address. A Claude key saved here takes the place of `ANTHROPIC_API_KEY` |
 | **Server settings, Certificates** | Certificates of your own servers. See below |
-| Project, **Code host** | GitHub, Bitbucket Cloud or Bitbucket Data Center, the repository, the address of your own server, and the login for that host |
+| Project, **Git repo** | The HTTPS clone URL and a token. The host, the repository and the API address follow from the URL |
 | Project, **Webhook** | Address, secret, events, and when the last event arrived |
 | Project, **Confluence** | Address, spaces and login |
 | Project, **Jira** | Address, query and login, separate from Confluence |
@@ -89,9 +89,21 @@ Public authorities and those installed in the container are trusted. For any oth
 
 | Host | Credential | Permissions |
 |---|---|---|
-| GitHub | GitHub App (best) or fine-grained token | Contents: read. Pull requests, Issues and Commit statuses: read and write |
-| Bitbucket Cloud | Repository access token, or Atlassian email with an API token | Repositories: read. Pull requests: write |
+| GitHub | Fine-grained token | Contents: read. Pull requests, Issues and Commit statuses: read and write |
+| Bitbucket Cloud | Repository access token, or an Atlassian API token entered as `email:token` | Repositories: read. Pull requests: write |
 | Bitbucket Data Center | HTTP access token for the repository | Repository write (needed for build status) |
+
+### Signing in to Confluence and Jira
+
+An address that opens in your browser can still answer ai-review with 401, because the browser is already signed in and ai-review is not. What it needs depends on the server:
+
+| Server | Email or user name | Token |
+|---|---|---|
+| Cloud (`*.atlassian.net`) | Email of the Atlassian account | API token from id.atlassian.com, with or without scopes |
+| Your own Jira 8.14 or later, Confluence 7.9 or later | Leave empty | [Personal access token](https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html) made in that product. A Jira token does not work in Confluence, and the other way round |
+| Older servers | User name | Its password |
+
+If a single sign-on service stands in front of the server, it must let calls to `/rest/` through.
 
 Use a separate bot account, so comments do not appear under a person's name. To block merging, make the `ai-review` status required in the host's branch rules.
 

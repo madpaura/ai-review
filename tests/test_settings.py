@@ -59,7 +59,7 @@ def test_connections_and_sync(world):
     got = {x["name"]: x for x in c.post(f"/api/projects/{p['id']}/test").json()}
     assert all(x["ok"] for x in got.values()), got
     assert "Review Bot" in got["Jira"]["message"] and "DES" in got["Confluence"]["message"]
-    assert fake.auth["/wiki/rest/api/space/DES"]["Authorization"].startswith("Basic ")
+    assert fake.auth["/wiki/rest/api/space/DES"]["Authorization"].startswith("Bearer conf")  # a personal token is tried first on a server that is not Cloud
     assert fake.auth["/rest/api/2/myself"]["Authorization"] == "Bearer own"
 
     c.post(f"/api/projects/{p['id']}/sync")
@@ -76,7 +76,7 @@ def test_connections_and_sync(world):
     # removing Jira's login leaves Confluence's alone, and a wrong space is reported
     c.patch(f"/api/projects/{p['id']}", json={"settings": {"knowledge": {"confluence_spaces": ["NOPE"]}}, "secrets": {"jira_token": None}})
     got = {x["name"]: x for x in c.post(f"/api/projects/{p['id']}/test").json()}
-    assert not got["Confluence"]["ok"] and "404" in got["Confluence"]["message"]
+    assert not got["Confluence"]["ok"] and "NOPE was not found" in got["Confluence"]["message"]
     assert fake.auth["/rest/api/2/myself"]["Authorization"] is None
 
 
