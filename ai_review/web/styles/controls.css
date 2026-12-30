@@ -1,0 +1,406 @@
+/* Buttons, inputs, search boxes, joined buttons, and the bars that hold them. */
+
+button,
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  font:
+    500 13px/1.3 Inter,
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 4px 12px;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  box-shadow: 0 1px 1px rgb(0 0 0 / 0.04);
+  transition:
+    background 0.1s,
+    border-color 0.1s;
+}
+
+button:hover,
+.btn:hover {
+  background: var(--hover);
+  text-decoration: none;
+}
+
+button .icon,
+.btn .icon {
+  width: 14px;
+  height: 14px;
+}
+
+button.main,
+.btn.main {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+button.main:hover,
+.btn.main:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+button.bad {
+  color: var(--bad-text);
+}
+
+button.main.bad {
+  background: #c62a2f;
+  border-color: #c62a2f;
+  color: #fff;
+}
+
+button.main.bad:hover {
+  background: #ab2026;
+}
+
+button.ghost,
+.btn.ghost {
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--ink-soft);
+  padding: 4px 8px;
+}
+
+button.ghost:hover,
+.btn.ghost:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+button.link {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--link);
+  padding: 0;
+  min-height: 0;
+  font-weight: 400;
+  font-size: inherit;
+}
+
+button.link:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+button.link.bad {
+  color: var(--bad-text);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.big {
+  min-height: 36px;
+  padding: 6px 16px;
+}
+
+input,
+select,
+textarea {
+  font:
+    400 13.5px/1.45 Inter,
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px 10px;
+  width: 100%;
+  min-height: 32px;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-soft);
+  opacity: 0.8;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+
+input[type="checkbox"] {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  border-radius: 5px;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input[type="checkbox"]:checked::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  margin-top: -2px;
+  border: solid #fff;
+  border-width: 0 0 1.8px 1.8px;
+  transform: rotate(-45deg);
+}
+
+input[type="file"] {
+  padding: 4px 6px;
+}
+
+input::file-selector-button {
+  font:
+    500 12.5px Inter,
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--selected);
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 10px;
+  margin-right: 10px;
+  cursor: pointer;
+}
+
+textarea {
+  min-height: 84px;
+  resize: vertical;
+  display: block;
+}
+
+textarea.code,
+input.code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+textarea.tall {
+  min-height: 420px;
+}
+
+textarea.prompt {
+  min-height: 240px;
+}
+
+select {
+  appearance: none;
+  padding-right: 28px;
+  background-color: var(--raised);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6.2L8 10l4-3.8' fill='none' stroke='%23858894' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-size: 14px;
+  background-position: right 9px center;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+
+label.labelled {
+  display: block;
+}
+
+label.labelled > span {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 5px;
+}
+
+.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.inline select {
+  width: auto;
+  min-height: 30px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.searchbox {
+  position: relative;
+  display: block;
+  width: 230px;
+}
+
+.searchbox .icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  margin-top: -7px;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-soft);
+}
+
+.searchbox input {
+  padding-left: 30px;
+  min-height: 30px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.searchbox.big {
+  flex: 1;
+}
+
+.searchbox.big input {
+  min-height: 34px;
+}
+
+.segments {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.segments > * {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  background: none;
+  box-shadow: none;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  font:
+    500 12.5px/1.3 Inter,
+    system-ui,
+    sans-serif;
+  color: var(--ink-soft);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.segments > *:hover {
+  color: var(--ink);
+  background: none;
+  text-decoration: none;
+}
+
+.segments > [aria-pressed="true"],
+.segments > [aria-current] {
+  background: var(--raised);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.07);
+}
+
+.segments .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.segments > :focus-visible {
+  outline-offset: -2px;
+}
+
+.count {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 14px;
+}
+
+.tools p {
+  margin: 0;
+}
+
+.tools h2 {
+  margin-right: 4px;
+  font-size: 15px;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+
+.bar.end {
+  justify-content: flex-end;
+}
+
+.bar.center {
+  justify-content: center;
+}
+
+.bar.row {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.bar.act {
+  align-items: center;
+  margin-top: 12px;
+  gap: 10px;
+}
+
+.bar.pad {
+  padding: 12px 16px;
+}
+
+.bar.tight {
+  justify-content: space-between;
+  margin-top: 6px;
+}
+
+@media (max-width: 860px) {
+  .searchbox {
+    width: 100%;
+  }
+
+  .tools .searchbox {
+    flex: 1 1 200px;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}

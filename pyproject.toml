@@ -23,7 +23,7 @@ ai-review = "ai_review.cli:main"
 [tool.setuptools.packages.find]
 include = ["ai_review*"]
 [tool.setuptools.package-data]
-ai_review = ["web/*"]
+ai_review = ["web/**/*"]
 
 [tool.ruff]
 line-length = 140

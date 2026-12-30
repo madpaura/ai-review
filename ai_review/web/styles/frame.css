@@ -1,0 +1,499 @@
+/* The frame around every page: sidebar, header with its tabs, and the sheet with the content. */
+
+body.app {
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+}
+
+#page {
+  grid-column: 2;
+  min-width: 0;
+  margin: 8px 8px 8px 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+body:not(.app) #page {
+  all: unset;
+  display: block;
+}
+
+#side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 10px 10px;
+  gap: 2px;
+  font-size: 13.5px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0 8px 6px;
+}
+
+.brand a:first-child {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+  font-size: 14.5px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.logo {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+}
+
+.logo .icon {
+  stroke-width: 2;
+  width: 14px;
+  height: 14px;
+}
+
+.finder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 10px;
+  color: var(--ink-soft);
+  background: var(--panel);
+  height: 32px;
+  text-align: left;
+}
+
+.finder span {
+  flex: 1;
+  font-weight: 400;
+}
+
+kbd {
+  font:
+    11px/1 Inter,
+    system-ui,
+    sans-serif;
+  color: var(--ink-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 3px 5px;
+  background: var(--panel);
+  white-space: nowrap;
+}
+
+#side nav > a,
+#side li a,
+.foot > a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--ink);
+  text-decoration: none;
+  min-width: 0;
+}
+
+#side a > span:not(.project-mark, .avatar, .logo) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+#side a .icon {
+  color: var(--ink-soft);
+}
+
+#side .logo .icon {
+  color: #fff;
+}
+
+#side a:hover {
+  background: color-mix(in srgb, var(--selected) 60%, transparent);
+}
+
+#side a[aria-current] {
+  background: var(--selected);
+  font-weight: 500;
+}
+
+#side a[aria-current] .icon {
+  color: var(--ink);
+}
+
+#side a.off {
+  color: var(--ink-soft);
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9px;
+  background: var(--critical);
+  flex: none;
+  margin-right: 2px;
+}
+
+.tree {
+  flex: 1;
+  min-height: 60px;
+  overflow-y: auto;
+  margin: 14px -10px 0;
+  padding: 0 10px;
+  scrollbar-width: thin;
+}
+
+.tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tree li > ul {
+  margin-bottom: 8px;
+}
+
+.tree .head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  padding: 0 0 2px 8px;
+}
+
+.nogroup {
+  margin: 4px 8px 2px;
+  font-size: 12px;
+}
+
+#side .tree .head a,
+#side .brand a.ghost {
+  min-height: 0;
+  padding: 5px;
+}
+
+.branch {
+  display: flex;
+  align-items: center;
+}
+
+#side .branch a {
+  flex: 1;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+#side .branch a[aria-current] {
+  color: var(--ink);
+}
+
+.twist {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--ink-soft);
+}
+
+.twist .icon {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.12s;
+}
+
+.twist[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.foot {
+  border-top: 1px solid var(--line);
+  margin: 0 -2px;
+  padding: 8px 2px 0;
+}
+
+.foot .bar {
+  justify-content: space-between;
+  margin: 6px 0 0;
+}
+
+.foot .segments button {
+  padding: 3px 9px;
+}
+
+#shade {
+  display: none;
+}
+
+#top {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+#top .line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 20px;
+}
+
+#menu {
+  display: none;
+}
+
+.crumbs {
+  min-width: 0;
+}
+
+.crumbs ol {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.crumbs li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.crumbs li + li::before {
+  content: "›";
+  color: var(--ink-soft);
+  margin: 0 7px;
+}
+
+.crumbs a,
+.crumbs h1,
+.crumbs li > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.crumbs h1 {
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crumbs a:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.about {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 20px 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.tabs a .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.tabs a:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tabs a[aria-current] {
+  background: var(--selected);
+  border-color: transparent;
+  color: var(--ink);
+}
+
+.tabs a:focus-visible {
+  outline-offset: -2px;
+}
+
+main {
+  display: block;
+  padding: 20px 20px 72px;
+  outline: none;
+}
+
+#side .ghost:hover {
+  background: var(--selected);
+}
+
+#side .segments,
+#side .segments > * {
+  background-color: transparent;
+}
+
+#side .segments > [aria-pressed="true"] {
+  background: var(--panel);
+}
+
+.dot {
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+
+@media (max-width: 860px) {
+  body.app {
+    display: block;
+    overflow: visible;
+    height: auto;
+  }
+
+  #page {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+    min-height: 100vh;
+  }
+
+  #menu {
+    display: inline-flex;
+    margin-left: -6px;
+  }
+
+  #side {
+    position: fixed;
+    z-index: 7;
+    inset: 0 auto 0 0;
+    width: min(290px, 86vw);
+    background: var(--page);
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition:
+      transform 0.15s,
+      visibility 0.15s;
+  }
+
+  body.open #side {
+    visibility: visible;
+    transform: none;
+    box-shadow: var(--shadow);
+  }
+
+  body.open #shade {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgb(0 0 0 / 0.4);
+    z-index: 6;
+  }
+
+  body.open {
+    overflow: hidden;
+  }
+
+  #side nav > a,
+  #side li a,
+  .foot > a {
+    min-height: 38px;
+  }
+
+  #top .line {
+    padding: 8px 14px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+
+  .crumbs {
+    flex: 1 1 0;
+  }
+
+  .crumbs:has(li + li) {
+    flex-basis: 230px;
+  }
+
+  .crumbs li:not(:nth-last-child(-n + 2)) {
+    display: none;
+  }
+
+  .crumbs li:nth-last-child(2)::before {
+    display: none;
+  }
+
+  .about {
+    display: none;
+  }
+
+  .tabs {
+    padding: 0 14px 10px;
+  }
+
+  main {
+    padding: 16px 14px 64px;
+  }
+
+  .actions .btn:not(.main),
+  .actions button:not(.main, .segments button) {
+    padding: 4px 7px;
+  }
+}

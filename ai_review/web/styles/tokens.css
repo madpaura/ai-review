@@ -1,0 +1,113 @@
+/* Colours and fonts. Every other file takes them from here, so a new theme needs only this file. */
+
+@font-face {
+  font-family: Inter;
+  src: url("../fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --page: #f5f5f7;
+  --panel: #fff;
+  --raised: #fff;
+  --ink: #1c1d21;
+  --ink-soft: #62656f;
+  --line: #e8e8ec;
+  --line-strong: #d5d6dc;
+  --hover: #f5f5f8;
+  --selected: #e9e9ee;
+  --accent: #5b5bd6;
+  --accent-strong: #4d4dc4;
+  --accent-wash: #eeeefb;
+  --link: #4a4ac2;
+  --code-back: #f6f6f8;
+  --bad-text: #c62a2f;
+  --good-text: #18794e;
+  --bad-wash: #fdf0f0;
+  --care-wash: #fdf6e3;
+  --series-1: #5b5bd6;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --good: #0a9a35;
+  --warning: #f0a30a;
+  --serious: #e8703a;
+  --critical: #dc3c3d;
+  --shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 16px 48px rgb(0 0 0 / 0.18);
+  --code-keyword: #6d3fc0;
+  --code-string: #1a7f4b;
+  --code-number: #b0530c;
+  --code-function: #1c62b9;
+  --mark-tint: 16%;
+  --mark-text: #16171b;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0c0d0f;
+    --panel: #131417;
+    --raised: #191a1e;
+    --ink: #e9eaee;
+    --ink-soft: #9b9ea8;
+    --line: #25272c;
+    --line-strong: #363942;
+    --hover: #1b1d21;
+    --selected: #25272d;
+    --accent: #5b5bd6;
+    --accent-strong: #6b6be0;
+    --accent-wash: #22233d;
+    --link: #a9a9f7;
+    --code-back: #1a1b20;
+    --bad-text: #ff8589;
+    --good-text: #5fce74;
+    --bad-wash: #331a1d;
+    --care-wash: #30260f;
+    --series-1: #7a78ea;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --good: #0aac23;
+    --shadow: 0 0 0 1px #2a2c32, 0 16px 48px rgb(0 0 0 / 0.55);
+    --code-keyword: #b3a6ff;
+    --code-string: #7fce9b;
+    --code-number: #f0a875;
+    --code-function: #82b7f5;
+    --mark-tint: 24%;
+    --mark-text: #fff;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0c0d0f;
+  --panel: #131417;
+  --raised: #191a1e;
+  --ink: #e9eaee;
+  --ink-soft: #9b9ea8;
+  --line: #25272c;
+  --line-strong: #363942;
+  --hover: #1b1d21;
+  --selected: #25272d;
+  --accent: #5b5bd6;
+  --accent-strong: #6b6be0;
+  --accent-wash: #22233d;
+  --link: #a9a9f7;
+  --code-back: #1a1b20;
+  --bad-text: #ff8589;
+  --good-text: #5fce74;
+  --bad-wash: #331a1d;
+  --care-wash: #30260f;
+  --series-1: #7a78ea;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --good: #0aac23;
+  --shadow: 0 0 0 1px #2a2c32, 0 16px 48px rgb(0 0 0 / 0.55);
+  --code-keyword: #b3a6ff;
+  --code-string: #7fce9b;
+  --code-number: #f0a875;
+  --code-function: #82b7f5;
+  --mark-tint: 24%;
+  --mark-text: #fff;
+}
