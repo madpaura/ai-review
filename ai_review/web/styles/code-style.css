@@ -1,0 +1,57 @@
+/* The settings page for code style. */
+
+.choose {
+  display: grid;
+  gap: 6px;
+  min-width: 190px;
+}
+
+.style-page td {
+  vertical-align: top;
+}
+
+.style-page .fields + .small {
+  margin: 28px 0 0;
+}
+
+.style-page td .small {
+  margin: 2px 0 0;
+}
+
+.own-file {
+  margin-bottom: 12px;
+}
+
+.own-file textarea.tall {
+  min-height: 260px;
+  margin-top: 8px;
+}
+
+.style-page .card > .field {
+  padding: 14px 0 0;
+  border: 0;
+}
+
+.rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 5fr) minmax(0, 2fr) 32px;
+  gap: 8px;
+  margin-bottom: 8px;
+  align-items: center;
+}
+
+.rule-rows:empty {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .rule-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .rule-row.heads {
+    display: none;
+  }
+}

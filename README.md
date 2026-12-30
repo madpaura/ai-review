@@ -289,7 +289,8 @@ Reviews, wiki builds, Confluence and Jira reads and code graph builds run as job
 | `ai_review/review.py` | what the model is given and its answer formats |
 | `ai_review/knowledge/` | code graph, wiki, Confluence and Jira |
 | `ai_review/providers/` | the Git hosts |
-| `ai_review/api.py`, `ai_review/web/` | webhooks, API and dashboard |
+| `ai_review/api.py` | webhooks and the dashboard's API |
+| `ai_review/web/` | the dashboard. [Its own guide](ai_review/web/README.md) says where everything is |
 | `analyzer/` | the review container |
 | `graph_blood/` | the optional graph builder in Blood. It follows `parse.py` and `link` in `graph.py`, so change them together |
 | `tests/fakes.py` | simulated hosts and model |

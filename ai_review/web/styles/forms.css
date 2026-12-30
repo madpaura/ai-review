@@ -1,0 +1,388 @@
+/* Settings: the list beside the form, the fields, and the bar with the Save button. */
+
+.field.check input[type="checkbox"] {
+  width: 34px;
+  height: 20px;
+  border-radius: 20px;
+  border: 0;
+  background: var(--line-strong);
+  display: block;
+  position: relative;
+  transition: background 0.15s;
+}
+
+.field.check input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+  transform: none;
+  transition: left 0.15s;
+}
+
+.field.check input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+
+.field.check input[type="checkbox"]:checked::after {
+  left: 16px;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+}
+
+.split.reader {
+  grid-template-columns: 220px minmax(0, 1fr) 270px;
+}
+
+.narrow {
+  display: none !important;
+}
+
+.sub-nav {
+  position: sticky;
+  top: 109px;
+  font-size: 13.5px;
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.sub-nav h3 {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  margin: 14px 8px 4px;
+}
+
+.sub-nav h3:first-child {
+  margin-top: 0;
+}
+
+.sub-nav a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.sub-nav a .icon {
+  color: var(--ink-soft);
+  width: 15px;
+  height: 15px;
+}
+
+.sub-nav a:hover {
+  background: var(--hover);
+}
+
+.sub-nav a[aria-current] {
+  background: var(--selected);
+  font-weight: 500;
+}
+
+.sub-nav a .count {
+  margin-left: auto;
+}
+
+.sub-nav .searchbox {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.sub-nav a:focus-visible {
+  outline-offset: -2px;
+}
+
+.fields {
+  margin: 0 -16px -16px;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  grid-template-areas: "l c" "n c" "o c";
+  grid-template-rows: auto auto 1fr;
+  column-gap: 40px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--line);
+  align-items: start;
+}
+
+.fields:first-child {
+  margin-top: -16px;
+}
+
+.fields:first-child > .field:first-child {
+  border-top: 0;
+}
+
+.fields + .bar {
+  margin-top: 28px;
+}
+
+.fields > h3 {
+  margin: 0;
+  padding: 18px 16px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.fields > .small {
+  padding: 0 16px 14px;
+  margin: 0;
+}
+
+.fields > h3 + .field {
+  border-top: 0;
+}
+
+.field > label,
+.field > strong {
+  grid-area: l;
+  font-weight: 500;
+  font-size: 13.5px;
+}
+
+.field > .small {
+  grid-area: n;
+  margin: 2px 0 0;
+  max-width: 72ch;
+}
+
+.field > .origin {
+  grid-area: o;
+  color: var(--link);
+}
+
+.field > :is(input, select, textarea, .control) {
+  grid-area: c;
+}
+
+.field > input[type="number"],
+.field > select {
+  max-width: 260px;
+  justify-self: end;
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.control input {
+  flex: 1;
+}
+
+.field.check {
+  align-items: center;
+}
+
+.field.check > input {
+  justify-self: end;
+}
+
+.field.wide {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "l" "n" "c" "b" "o";
+  grid-template-rows: none;
+}
+
+.field.wide > :is(textarea, input) {
+  margin-top: 8px;
+}
+
+.field > .bar.tight {
+  grid-area: b;
+}
+
+.savebar {
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 0;
+  margin: -4px 0 12px;
+}
+
+.savebar > .small {
+  display: none;
+  margin-right: auto;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.dirty .savebar {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 10px 12px 10px 16px;
+  position: sticky;
+  bottom: 14px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.14);
+}
+
+.dirty .savebar > .small {
+  display: block;
+}
+
+.stack > * + * {
+  margin-top: 14px;
+}
+
+.stack .field {
+  border: 0;
+  padding: 0;
+}
+
+.cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+  gap: 14px 24px;
+  align-items: start;
+}
+
+.cols.three {
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+}
+
+.cols > label.labelled + label.labelled {
+  margin-top: 0;
+}
+
+form > label.labelled + label.labelled {
+  margin-top: 12px;
+}
+
+form > p {
+  margin-top: 12px;
+}
+
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 28px;
+  margin-bottom: 16px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 10px;
+  cursor: pointer;
+  position: relative;
+  text-align: center;
+}
+
+.drop:hover,
+.drop.over {
+  background: var(--accent-wash);
+  border-color: var(--accent);
+}
+
+.drop:focus-within {
+  outline: 2px solid var(--accent);
+}
+
+.drop input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+}
+
+.drop .icon {
+  width: 22px;
+  height: 22px;
+  color: var(--ink-soft);
+}
+
+@media (max-width: 1240px) {
+  .split.reader {
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+
+  .split.reader > .rail {
+    grid-column: 2;
+    position: static;
+  }
+
+  .split {
+    gap: 24px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .split:not(.reader) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .split:not(.reader) > .sub-nav {
+    display: none;
+  }
+
+  .narrow {
+    display: block !important;
+  }
+}
+
+@media (max-width: 860px) {
+  .split.reader {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .split.reader > * {
+    grid-column: auto !important;
+  }
+
+  .split.reader > .sub-nav {
+    position: static;
+    max-height: 220px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 6px;
+  }
+
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "l" "n" "c" "o";
+    grid-template-rows: none;
+  }
+
+  .field > :is(input, select, textarea, .control) {
+    margin-top: 8px;
+  }
+
+  .field > input[type="number"],
+  .field > select {
+    max-width: none;
+    justify-self: stretch;
+  }
+
+  .field.check {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "l c" "n c" "o c";
+    column-gap: 16px;
+  }
+
+  .field.check > input {
+    margin: 0 !important;
+  }
+
+  .control {
+    justify-content: flex-start;
+  }
+}

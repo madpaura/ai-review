@@ -1,0 +1,49 @@
+/* The sign-in page. */
+
+.login {
+  width: min(340px, calc(100vw - 40px));
+  margin: 18vh auto 0;
+  text-align: center;
+}
+
+.login .logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  margin: 0 auto 18px;
+}
+
+.login .logo .icon {
+  width: 26px;
+  height: 26px;
+}
+
+.login h1 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-bottom: 24px;
+}
+
+.login form {
+  display: grid;
+  gap: 14px;
+  text-align: left;
+}
+
+.login input {
+  min-height: 38px;
+}
+
+.login form > * {
+  margin: 0;
+}
+
+.wrong {
+  color: var(--bad-text);
+  font-size: 13px;
+}
+
+.wrong:empty {
+  display: none;
+}

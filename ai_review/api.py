@@ -13,18 +13,17 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi import Path as Path_
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import db, gitops, jobs, learn, metrics, net, prompts, scope
+from . import db, gitops, jobs, learn, metrics, net, prompts, scope, web_files
 from .chat import event_payload
 from .config import settings
 from .db import (
@@ -63,7 +62,6 @@ from .schema import HOST_LOGIN, SECRET_NAMES, Images, LlmServer, ProjectSettings
 from .security import check_password, hash_password, seal, token_hash, unseal, verify_signature
 
 log = logging.getLogger(__name__)
-WEB = Path(__file__).parent / "web"
 COOKIE = "ai_review_session"
 
 
@@ -1223,14 +1221,4 @@ def health():
     return {"ok": True}
 
 
-@app.get("/{name}")
-def asset(name: str):
-    if name in ("app.js", "ui.js", "charts.js", "style.css", "inter.woff2", "inter-license.txt"):
-        # Asked for again each time (a 304 if nothing changed), so an update never mixes old and new files.
-        return FileResponse(WEB / name, headers={"Cache-Control": "no-cache"})
-    raise HTTPException(404)
-
-
-@app.get("/")
-def home():
-    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
+app.include_router(web_files.router)

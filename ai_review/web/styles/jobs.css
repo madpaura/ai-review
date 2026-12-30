@@ -1,0 +1,79 @@
+/* Jobs with their progress and log. */
+
+.job .head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.job .buttons {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.job > .notice {
+  margin: 10px 0;
+}
+
+@keyframes busy {
+  from {
+    margin-left: 0;
+  }
+
+  to {
+    margin-left: 70%;
+  }
+}
+
+.job summary {
+  font-size: 13px;
+  font-weight: 500;
+  margin-top: 8px;
+}
+
+.log {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 10px 14px;
+  max-height: 420px;
+  overflow-y: auto;
+  background: var(--code-back);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 12.5px/1.75 var(--mono);
+  scrollbar-width: thin;
+}
+
+.log li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.log time {
+  color: var(--ink-soft);
+}
+
+.log .error span {
+  color: var(--bad-text);
+}
+
+.log .warning span {
+  color: var(--code-number);
+}
+
+.log .none {
+  display: block;
+}
+
+.job-row .end .meter {
+  width: 110px;
+  flex: none;
+}
+
+.job-row > .icon {
+  color: var(--ink-soft);
+}

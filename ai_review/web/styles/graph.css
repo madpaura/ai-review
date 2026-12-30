@@ -1,0 +1,94 @@
+/* The code graph: a symbol between those that use it and those it uses. */
+
+.flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 0 28px;
+  align-items: center;
+}
+
+.flow-mid {
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--accent-wash) 40%, var(--panel));
+  border-radius: 10px;
+  padding: 14px 16px;
+  position: relative;
+  min-width: 0;
+}
+
+.flow-mid::before,
+.flow-mid::after {
+  content: "›";
+  position: absolute;
+  top: 50%;
+  margin-top: -15px;
+  left: -19px;
+  font-size: 20px;
+  color: var(--ink-soft);
+}
+
+.flow-mid::after {
+  left: auto;
+  right: -19px;
+}
+
+.flow-mid h2 {
+  font: 600 15px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.flow-side {
+  min-width: 0;
+  max-height: 330px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 2px;
+}
+
+.flow-side h3 {
+  display: flex;
+  gap: 7px;
+  margin: 0 0 8px;
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.node {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 6px 11px;
+  text-align: left;
+  box-shadow: none;
+  white-space: normal;
+}
+
+.node strong {
+  font: 500 12.5px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.node .small {
+  font-weight: 400;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .flow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .flow-mid {
+    order: -1;
+  }
+
+  .flow-mid::before,
+  .flow-mid::after {
+    display: none;
+  }
+}

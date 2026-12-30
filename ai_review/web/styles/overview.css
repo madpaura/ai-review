@@ -1,0 +1,120 @@
+/* The overview: number tiles, the bar of rule outcomes, and the steps of the setup. */
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+.tile {
+  box-shadow:
+    1px 0 var(--line),
+    0 1px var(--line);
+  padding: 13px 16px 12px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tile .label {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.tile .value {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.tile b {
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+}
+
+.tile b code {
+  font-size: 17px;
+  letter-spacing: 0;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.tile .spark {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.moved {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.moved.better {
+  color: var(--good-text);
+}
+
+.moved.worse {
+  color: var(--bad-text);
+}
+
+.outcome-bar {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  min-width: 110px;
+  padding-top: 7px;
+}
+
+.outcome-bar i {
+  height: 7px;
+  border-radius: 3px;
+  flex: 1 1 0;
+}
+
+.outcome-bar .fixed {
+  background: var(--series-2);
+}
+
+.outcome-bar .dismissed {
+  background: var(--line-strong);
+}
+
+.outcome-bar .open {
+  background: var(--series-1);
+}
+
+.steps {
+  margin: -4px 0;
+}
+
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 0;
+}
+
+.steps .status {
+  width: 72px;
+}
+
+.setup {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent-wash) 45%, var(--panel));
+}
+
+@media (max-width: 860px) {
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
