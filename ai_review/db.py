@@ -18,7 +18,9 @@ from sqlalchemy import (
     create_engine,
     event,
     inspect,
+    select,
     text,
+    update,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -56,6 +58,7 @@ class Group(Base):
     name: Mapped[str] = mapped_column(String(120), unique=True)
     description: Mapped[str] = mapped_column(default="")
     created_at: Mapped[datetime] = mapped_column(default=now)
+    settings: Mapped[dict] = mapped_column(default=dict, server_default="{}")  # only what the group sets
 
 
 class Project(Base):
@@ -66,7 +69,7 @@ class Project(Base):
     provider: Mapped[str] = mapped_column(String(20))  # github | bitbucket_cloud | bitbucket_dc
     repo: Mapped[str] = mapped_column(String(200))  # owner/name, workspace/slug or PROJ/slug
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    settings: Mapped[dict] = mapped_column(default=dict)
+    settings: Mapped[dict] = mapped_column(default=dict)  # only what differs from its group and the built-in values
     secrets: Mapped[str] = mapped_column(default="")  # encrypted JSON
     created_at: Mapped[datetime] = mapped_column(default=now)
     graph_sha: Mapped[str] = mapped_column(String(40), default="")
@@ -180,6 +183,14 @@ class Learning(Base):
     finding_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id", ondelete="SET NULL"))  # the comment they agreed with
 
 
+class KeptRule(Base):
+    """An administrator wants to keep this rule although it was often dismissed. Only later dismissals count again."""
+    __tablename__ = "kept_rules"
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    rule: Mapped[str] = mapped_column(String(220), primary_key=True)
+    at: Mapped[datetime] = mapped_column(default=now)
+
+
 class Node(Base):
     __tablename__ = "graph_nodes"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -275,14 +286,21 @@ def init() -> None:
     with engine.begin() as c:
         if not _sqlite:  # the server and the worker start together, so one waits for the other
             c.execute(text("SELECT pg_advisory_xact_lock(7201)"))
+        there = inspect(c)
+        whole = there.has_table("projects") and not (there.has_table("groups") and "settings" in {x["name"] for x in there.get_columns("groups")})
         Base.metadata.create_all(c)
         # create_all makes new tables but leaves existing ones alone, so a column added later is added here.
         for table, column, kind in (("projects", "group_id", "INTEGER REFERENCES groups(id) ON DELETE SET NULL"),
                                     ("findings", "agreed_by", "VARCHAR(120) NOT NULL DEFAULT ''"),
+                                    ("groups", "settings", "JSON NOT NULL DEFAULT '{}'"),
                                     ("learnings", "kind", "VARCHAR(12) NOT NULL DEFAULT 'note'"),
                                     ("learnings", "finding_id", "INTEGER REFERENCES findings(id) ON DELETE SET NULL")):
             if column not in {x["name"] for x in inspect(c).get_columns(table)}:
                 c.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind}"))
+        if whole:  # projects used to store every setting, which would hide what their group sets
+            from .scope import defaults, differing, flat, nest
+            for pid, held in c.execute(select(Project.id, Project.settings)).all():
+                c.execute(update(Project).where(Project.id == pid).values(settings=nest(differing(flat(held or {}), defaults()))))
 
 
 @contextmanager

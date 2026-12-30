@@ -75,6 +75,35 @@ def inline(f: dict, how: Comments) -> str:
     return "\n\n".join([clean(head + text + tail), *(clean(c) for c in code)])
 
 
+OURS = "*Description by ai-review. Text below this line is rewritten on each review.*"
+
+
+def own_words(body: str) -> str:
+    """What the author wrote, without our description."""
+    body = body.replace("\r\n", "\n")
+    head, found, _ = body.partition(OURS)
+    return re.sub(r"\s*-{3}\s*$", "", head).rstrip() if found else body
+
+
+def with_description(body: str, text: str) -> str:
+    own = own_words(body).rstrip()
+    return (f"{own}\n\n---\n" if own else "") + f"{OURS}\n\n{clean(text).strip()[:4000]}"
+
+
+def title(new: str, old: str) -> str:
+    """One line, with the ticket keys of the old title."""
+    new = " ".join(clean(new).split()).rstrip(".")[:120]
+    keys = [k for k in dict.fromkeys(re.findall(r"\b[A-Z][A-Z0-9]+-\d+\b", old)) if k not in new]
+    return " ".join([*keys, new]) if new else old
+
+
+def since(d: dict) -> str:
+    places = ", ".join(f"`{x}`" for x in d["new"][:3] if x)
+    more = len(d["new"]) - 3
+    return (f"**Since the last review** (`{d['sha']}`): {d['fixed']} fixed, {len(d['new'])} new, {d['open']} still open."
+            + (f" New: {places}{f' and {more} more' if more > 0 else ''}." if places else ""))
+
+
 def size(n: int) -> str:
     return f"{n / 1024:.1f} KB" if abs(n) >= 1024 else f"{n} B"
 
@@ -109,6 +138,8 @@ def summary(run_id: int, data: dict, findings: list[dict], verdict: str, cfg, ht
     count = {s: sum(f["severity"] == s for f in findings) for s in ICON}
     total = ", ".join(f"{n} {s}" for s, n in count.items() if n) or "no findings"
     out = [f"## {'✅ Ready for human review' if verdict == 'pass' else '❌ Needs changes'}", f"Reviewed `{sha[:10]}`: {total}."]
+    if data.get("since"):
+        out.append(since(data["since"]))
     if data.get("notes"):
         out.append("\n".join(f"> ⚠️ {clean(n)}" for n in data["notes"]))
     if data.get("summary"):

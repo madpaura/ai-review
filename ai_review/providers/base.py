@@ -102,10 +102,28 @@ class Provider:
     def reply(self, ev: Event, body: str) -> None: raise NotImplementedError
     def thread(self, ev: Event) -> list[Message]: raise NotImplementedError
     def fixed(self, number: int, comment_id: str, body: str) -> None: raise NotImplementedError
+    def describe(self, number: int, title: str, body: str) -> None: raise NotImplementedError
     def likes(self, number: int, comment_ids: list[str], maintainers: set[str]) -> dict[str, list[str]]:
         """Who liked each of our comments, team members only. Empty where the host offers no way to read likes."""
         return {}
     def status(self, sha: str, state: str, text: str, url: str) -> None: raise NotImplementedError
+
+
+class Silent:
+    """A host that is only read. Everything we would write there is left out."""
+
+    def __init__(self, host: Provider):
+        self._host = host
+
+    def __getattr__(self, name: str):
+        return getattr(self._host, name)
+
+    def post_inline(self, pr: PR, items: list[Inline]) -> list[str]: return [""] * len(items)
+    def comment(self, number: int, body: str, existing: str = "") -> str: return existing
+    def reply(self, ev: Event, body: str) -> None: pass
+    def fixed(self, number: int, comment_id: str, body: str) -> None: pass
+    def describe(self, number: int, title: str, body: str) -> None: pass
+    def status(self, sha: str, state: str, text: str, url: str) -> None: pass
 
 
 class ProviderError(RuntimeError):

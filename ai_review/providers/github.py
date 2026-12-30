@@ -155,5 +155,8 @@ class GitHub(Provider):
                 out[str(c["id"])] = who
         return out
 
+    def describe(self, number: int, title: str, body: str) -> None:
+        self.call("PATCH", f"/repos/{self.repo}/pulls/{number}", json={"title": title, "body": body})
+
     def status(self, sha: str, state: str, text: str, url: str) -> None:
         self.call("POST", f"/repos/{self.repo}/statuses/{sha}", json={"state": state, "context": "ai-review", "description": text[:140], "target_url": url})

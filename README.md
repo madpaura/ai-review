@@ -138,6 +138,18 @@ Only repository members can use the chat, and only their likes count. On Bitbuck
 
 A comment is at most two lines of text (about 220 characters), plus a code example. The full text of a finding stays in the dashboard. Under **Settings**, **Comments and summary**, an administrator sets the length and tone of comments, the length of the summary and which parts it has.
 
+## Optional features
+
+Each has its own switch under **Settings**, **Optional features**, for a project or for a whole group.
+
+| Feature | Default | What it does |
+|---|---|---|
+| Follow the group's settings | On | A group has settings of its own. Projects follow them, and a value set on a project wins. Connections and logins stay with each project. A project that leaves its group keeps the settings it has |
+| Silent mode | Off, offered when you add a project | Reviews show only in the dashboard. Nothing is posted, and comments get no answer. If the `ai-review` status is required for merging, turn silent mode off first, since no status is sent. Once it is off, the next review posts what is open |
+| What changed since the last review | On | One line in the summary: how many findings are fixed, new and still open |
+| Write the title and description | Off | Adds a description below the author's text and updates it on each review. The title changes only if it says nothing, such as a branch name, and ticket keys stay. Needs the language model |
+| Suggest silencing noisy rules | On | Lists rules with at least 5 dismissals in 90 days that were dismissed at least 4 times out of 5. An administrator silences or keeps each one under **Team preferences** |
+
 ## Embedded projects
 
 Turn on **Embedded memory fitment**, then set the firmware build command and the ELF path. Memory regions come from the linker script's `MEMORY` block, or from **Regions** if you do not use GNU ld.

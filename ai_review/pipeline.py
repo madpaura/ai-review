@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from . import extras, gitops, learn, prompts, render, review, sandbox
+from . import extras, gitops, learn, prompts, render, review, sandbox, scope
 from .config import settings
 from .db import FindingRow, Learning, Project, PullRequest, Run, WikiPage, now, session
 from .knowledge import graph as kg
@@ -21,7 +21,7 @@ from .knowledge import wiki
 from .knowledge.cite import Library
 from .knowledge.sources import TICKET, Atlassian
 from .llm import LLM, LLMUnavailable
-from .providers import PR, Inline, Provider, connect
+from .providers import PR, Inline, Provider, ProviderError, Silent, connect
 from .schema import ProjectSettings, Prompts, rank, split_logins
 from .security import unseal
 
@@ -31,8 +31,9 @@ log = logging.getLogger(__name__)
 def open_project(project_id: int) -> tuple[Project, ProjectSettings, dict, Provider]:
     with session() as s:
         p = s.get(Project, project_id)
-    cfg, secrets = ProjectSettings.model_validate(p.settings), split_logins(unseal(p.secrets))
-    return p, cfg, secrets, connect(p.provider, p.repo, secrets, cfg.api_url)
+    cfg, secrets = scope.of(p), split_logins(unseal(p.secrets))
+    host = connect(p.provider, p.repo, secrets, cfg.api_url)
+    return p, cfg, secrets, Silent(host) if cfg.features.silent else host
 
 
 @contextmanager
@@ -71,6 +72,7 @@ def review_pr(project_id: int, number: int, forced: bool = False, trial: dict | 
     if trial is not None:
         cfg.prompts, cfg.gate.enabled, forced = Prompts.model_validate(trial), False, True
     pr = host.get_pr(number)
+    pr.body = render.own_words(pr.body)
     row = upsert_pr(project_id, pr)
     if (pr.state != "open" and trial is None) or (not forced and (row.paused or (pr.draft and not cfg.review.drafts))):
         return None
@@ -109,6 +111,7 @@ class Reviewer:
         self.notes: list[str] = []
         self.ran: set[str] = set()  # tools that finished, so a missing finding means it was fixed
         self.unsure: set[str] = set()  # tools that did not
+        self.described: review.Described | None = None
 
     # -- the steps
     def go(self, trial: bool = False) -> None:
@@ -152,7 +155,12 @@ class Reviewer:
         found += self.ai(graph, touched, impact, tickets, found)
         if trial:
             return self.keep_trial(found, t0)
+        with session() as s:
+            last = s.scalar(select(Run).where(Run.pr_id == self.row.id, Run.status == "done", Run.id != self.run_id).order_by(Run.id.desc()).limit(1))
         fixed = self.store(found)
+        self.data["silent"] = self.cfg.features.silent
+        if self.cfg.features.since_last and last and not last.summary.get("silent"):
+            self.data["since"] = {"sha": last.head_sha[:10], "run": last.id, "fixed": len(fixed), "new": [f"{p}:{n}" if p and n else p for p, n in self.new_at], "open": self.still_open}
         self.publish(fixed, t0)
 
     def analyse(self) -> list[dict]:
@@ -234,7 +242,7 @@ class Reviewer:
             llm.check()
             rules = review.pick_rules(llm, library.rules, self.diffs, skipped)
             prompt = review.build_prompt(self.pr, self.diffs, skipped, touched, impact, graph, pages, rules, docs, self.learnings, found, earlier, self.cfg, self.metrics)
-            got: review.Review = llm.run("review", prompts.system(self.cfg.prompts, "review", self.cfg.comments), prompt, review.Review, kit)
+            got: review.Review = llm.run("review", prompts.system(self.cfg.prompts, "review", self.cfg.comments), prompt, review.Described if self.cfg.features.describe else review.Review, kit)
             good = [f for f in got.findings if f.path in self.added]
             kept = review.verify(llm, good, self.diffs, kit, library) if good and self.cfg.review.verify else good
         except LLMUnavailable as e:
@@ -246,6 +254,7 @@ class Reviewer:
             self.notes.append(f"Not reviewed by the model because the change is too large: {', '.join(skipped[:8])}{' and more' if len(skipped) > 8 else ''}")
         self.data |= got.model_dump(include={"summary", "walkthrough", "risk", "risk_reason", "review_minutes", "requirements", "questions"})
         self.ai_state = {x.id: x.fixed for x in got.previous}
+        self.described = got if isinstance(got, review.Described) else None
         self.metrics["context"] |= {"rules_checked": len(library.rules), "wiki_looked_up": sorted(looked_up - {p.slug for p in pages})}
         cited = {hit[0] for f in kept for n in f.sources if (hit := library.find(n))}
         checks = {hit[0]: (hit[1], c) for c in got.rules if (hit := library.find(c.id)) and hit[1].kind == "rule"}
@@ -282,6 +291,8 @@ class Reviewer:
     def store(self, found: list[dict]) -> list[FindingRow]:
         """Match with earlier runs. Returns the findings this version fixes."""
         fixed = []
+        self.new_at: list[tuple[str, int]] = []  # not open at the last review
+        self.still_open = 0
         with session() as s:
             rows = {r.fingerprint: r for r in s.scalars(select(FindingRow).where(FindingRow.pr_id == self.row.id).order_by(FindingRow.id))}
             now_open, repeat = set(), {}
@@ -293,8 +304,12 @@ class Reviewer:
                 if r is None:
                     r = FindingRow(pr_id=self.row.id, project_id=self.project.id, fingerprint=fp, tool=f["tool"], rule=f["rule"], category=f["category"])
                     s.add(r)
-                elif r.status == "fixed":  # it came back
-                    r.status, r.closed_at, r.comment_id = "open", None, ""
+                    self.new_at.append((f["path"], f["line"]))
+                elif r.status == "fixed" or r.status == "silenced":  # it came back, or its rule counts again
+                    self.new_at.append((f["path"], f["line"]))
+                    r.status, r.closed_at, r.comment_id = "open", None, "" if r.status == "fixed" else r.comment_id
+                elif r.status == "open":
+                    self.still_open += 1
                 r.run_id, r.severity, r.path, r.line, r.end_line = self.run_id, f["severity"], f["path"], f["line"], f["end_line"]
                 r.message, r.fix, r.suggestion = f["message"], f.get("fix", ""), f.get("suggestion")
                 f["fingerprint"] = fp
@@ -309,6 +324,8 @@ class Reviewer:
                 if done:
                     r.status, r.closed_at = "fixed", now()
                     fixed.append(r)
+                else:
+                    self.still_open += 1
         self.also = {f["fingerprint"]: f.get("also", []) for f in found}
         return fixed
 
@@ -333,6 +350,7 @@ class Reviewer:
             if r.comment_id:
                 self.host.fixed(self.pr.number, r.comment_id, f"✅ Fixed in `{self.pr.head_sha[:10]}`.")
 
+        self.describe()
         self.data |= {"notes": self.notes, "memory": self.metrics.get("memory"), "diff_coverage": self.metrics.get("diff_coverage")}
         body = render.summary(self.run_id, self.data, items, verdict, cfg, self.host.supports_suggestions, self.pr.head_sha)
         cid = self.host.comment(self.pr.number, body, self.row.summary_comment_id)
@@ -348,6 +366,21 @@ class Reviewer:
             n = sum(rank(f["severity"]) >= rank(cfg.gate.fail_on) for f in items)
             text = "No blocking findings" if verdict == "pass" else f"{n} blocking finding{'s' if n != 1 else ''}" if n else "Some checks did not finish"
             self.host.status(self.pr.head_sha, "success" if verdict == "pass" else "failure", text, f"{settings.public_url}/#/runs/{self.run_id}")
+
+    def describe(self) -> None:
+        """Write the description, and the title if the author's says nothing. The author's own text stays."""
+        if not self.described or self.cfg.features.silent:
+            return
+        d, now_ = self.described, self.host.get_pr(self.pr.number)  # they may have edited it meanwhile
+        title = now_.title if d.title_is_clear or now_.title != self.pr.title else render.title(d.pr_title, now_.title)
+        body = render.with_description(now_.body, d.pr_description)
+        if (title, body) == (now_.title, now_.body.replace("\r\n", "\n")):
+            return
+        try:
+            self.host.describe(self.pr.number, title, body)
+        except ProviderError as e:
+            log.warning("run %s: could not describe the pull request: %s", self.run_id, e)
+            self.notes.append("Could not write the pull request's description. Check that the token may edit pull requests.")
 
     def inline(self, f: dict) -> Inline:
         a, b = f["line"], f["end_line"]

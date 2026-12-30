@@ -52,6 +52,15 @@ class Comments(Strict):
     more_findings: bool = Field(True, description="Summary: list the findings that got no comment of their own. Off leaves their number and a link to the report.")
 
 
+class Features(Strict):
+    """Helpers that a team turns on or off."""
+    group_settings: bool = Field(True, description="Follow the settings of the project's group. A value set on the project itself still wins.")
+    silent: bool = Field(False, description="Reviews show only in the dashboard. No comments, no merge status, no answers in the pull request, until you turn this off.")
+    since_last: bool = Field(True, description="After a push, the summary says what is fixed, what is new and what is still open since the last review.")
+    describe: bool = Field(False, description="Write the description of a pull request below the author's own text, and replace a title that says nothing. On Bitbucket Data Center this needs a token with repository write.")
+    noise: bool = Field(True, description="Suggest silencing rules that the team mostly dismisses. An administrator decides under Team preferences.")
+
+
 class Checks(Strict):
     lint: bool = Field(True, description="ruff, biome, shellcheck, hadolint, yamllint")
     style: Literal["auto", "always", "off"] = Field("auto", description="Formatting. Auto follows a formatter config found in the repository.")
@@ -185,6 +194,7 @@ class LlmServer(Strict):
 class ProjectSettings(Strict):
     review: Review = Field(default_factory=Review)
     comments: Comments = Field(default_factory=Comments)
+    features: Features = Field(default_factory=Features)
     gate: Gate = Field(default_factory=Gate)
     checks: Checks = Field(default_factory=Checks)
     build: Build = Field(default_factory=Build)

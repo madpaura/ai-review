@@ -51,6 +51,7 @@ class Fake:
         self.root, self.repo, self.calls, self.comments, self.prompts, self.statuses = root, repo, [], {}, [], []
         self.next_id, self.ai_turns = 100, 0
         self.reject_batch = self.garble = False
+        self.pr = {"title": "FW-7 Filter the sensor input", "body": "Moving average."}
         self.private, self.likes = True, {}  # comment id: reactions
         self.openai_calls: list[dict] = []
         self.auth: dict[str, dict] = {}  # last sign-in headers per path
@@ -155,7 +156,8 @@ class Fake:
         if "walkthrough" in fields:
             if len(req["messages"]) == 1:
                 return {**base, "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_1", "name": "find_symbol", "input": {"name": "parse_frame"}}]}
-            return text(self.review(prompt))
+            extra = {"title_is_clear": False, "pr_title": "Smooth the sensor input.", "pr_description": "Averages 64 samples. Ping @everyone."} if "pr_title" in fields else {}
+            return text(self.review(prompt) | extra)
         if "ids" in fields:
             return text({"ids": [i for i in re.findall(r"^\[(\S+#\d+)\] .*parse_frame", prompt, re.M)] + ["ghost#1"]})
         if "verdicts" in fields:
@@ -207,7 +209,9 @@ class Fake:
         if m := re.fullmatch(r"/api/v3/repos/acme/firmware(/.*|)", path):
             p = m[1]
             if p == "/pulls/1":
-                return 200, {"title": "FW-7 Filter the sensor input", "body": "Moving average.", "user": {"login": "sam"}, "html_url": "https://example.com/pr/1", "draft": False, "state": "open",
+                if method == "PATCH":
+                    self.pr |= d; self.calls.append(("describe", d))
+                return 200, {**self.pr, "user": {"login": "sam"}, "html_url": "https://example.com/pr/1", "draft": False, "state": "open",
                              "head": {"sha": head, "ref": "FW-7-filter", "repo": {"full_name": "acme/firmware"}}, "base": {"ref": "main"}}
             if p == "":
                 return 200, {"private": self.private}

@@ -44,7 +44,7 @@ def handle(project_id: int, event: dict) -> None:
     ev = Event(**event)
     project, cfg, _, host = open_project(project_id)
     text = addressed(ev, project_id, cfg)
-    if text is None or not allowed(ev, cfg):
+    if text is None or cfg.features.silent or not allowed(ev, cfg):
         return
     pr = host.get_pr(ev.number)
     row = upsert_pr(project_id, pr)
@@ -96,7 +96,7 @@ def command(text: str, ev: Event, project_id: int, row: PullRequest, finding: Fi
         f.status, f.closed_at = "dismissed", now()
         learn.withdraw(s, f.id)
         if verb == "ignore rule" and f.tool != "ai":
-            s.add(Learning(project_id=project_id, text=f"Do not report {f.tool}/{f.rule}. {rest}".strip()[:2000], rule=f"{f.tool}/{f.rule}", author=ev.author))
+            learn.silence(s, project_id, f"{f.tool}/{f.rule}", f"Do not report {f.tool}/{f.rule}. {rest}".strip(), ev.author)
             done = f"I will not report `{f.tool}/{f.rule}` in this project any more."
         else:
             if rest:

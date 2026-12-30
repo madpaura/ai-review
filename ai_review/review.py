@@ -77,6 +77,13 @@ class Review(BaseModel):
     previous: list[Previous] = Field(description="For each earlier finding listed, whether this version fixes it.")
 
 
+class Described(Review):
+    """The same review, for projects that let us describe the pull request."""
+    title_is_clear: bool = Field(description="True if the current title already says what this change does. False only for titles such as a branch name, WIP, update or fix.")
+    pr_title: str = Field(description="A title for this pull request: what it does, under 70 characters, starting with a verb.")
+    pr_description: str = Field(description="Its description in Markdown: one or two plain sentences on what changes and why, then at most five short bullets. Only what the change shows. No headings, no review comments.")
+
+
 class Verdict(BaseModel):
     id: int
     holds: bool
